@@ -980,7 +980,12 @@ export class Game {
         }
       }
 
-      if (enemy.position.x < -enemy.radius * 2) {
+      if (
+        enemy.position.x < -enemy.radius * 2 ||
+        (enemy.kind !== "boss" &&
+          enemy.velocity.x > 0 &&
+          enemy.position.x > WORLD_WIDTH + enemy.radius * 2 + 80)
+      ) {
         this.enemies.splice(index, 1);
       }
     }
@@ -1038,7 +1043,6 @@ export class Game {
     const playerRadius = this.playerCollisionRadius(player);
     const prevPoint = this.prevPoint;
     const nextPoint = this.nextPoint;
-    const collisionBuffer = this.collisionBuffer;
 
     for (
       let projectileIndex = this.projectiles.length - 1;
@@ -1080,218 +1084,13 @@ export class Game {
         nextY > this.worldHeight + 50;
 
       if (projectile.friendly) {
-        const radius = projectile.radius;
-        const segMinX = (prevX < nextX ? prevX : nextX) - radius;
-        const segMaxX = (prevX > nextX ? prevX : nextX) + radius;
-        const segMinY = (prevY < nextY ? prevY : nextY) - radius;
-        const segMaxY = (prevY > nextY ? prevY : nextY) + radius;
-        const hitEnemies = projectile.hitEnemies;
-        const singleTarget = projectile.pierce <= 0 && projectile.penetration === null;
-
-        if (singleTarget) {
-          let closestEnemy: Enemy | null = null;
-          let closestEnemyIndex = -1;
-          let closestImpact: SegmentHit | null = null;
-
-          for (let enemyIndex = 0; enemyIndex < this.enemies.length; enemyIndex += 1) {
-            const enemy = this.enemies[enemyIndex];
-            if (!enemy || (hitEnemies !== null && hitEnemies.has(enemy.id))) {
-              continue;
-            }
-            const collision = ENEMIES[enemy.kind].collision;
-            if (collision.type === "box") {
-              if (
-                enemy.position.x + collision.halfWidth < segMinX ||
-                enemy.position.x - collision.halfWidth > segMaxX ||
-                enemy.position.y + collision.halfHeight < segMinY ||
-                enemy.position.y - collision.halfHeight > segMaxY
-              ) {
-                continue;
-              }
-            } else {
-              if (
-                enemy.position.x + collision.radius < segMinX ||
-                enemy.position.x - collision.radius > segMaxX ||
-                enemy.position.y + collision.radius < segMinY ||
-                enemy.position.y - collision.radius > segMaxY
-              ) {
-                continue;
-              }
-            }
-            const impact = this.enemyProjectileImpact(enemy, prevPoint, nextPoint, radius);
-            if (impact !== null && (closestImpact === null || impact.fraction < closestImpact.fraction)) {
-              closestEnemy = enemy;
-              closestEnemyIndex = enemyIndex;
-              closestImpact = impact;
-            }
-          }
-
-          if (closestEnemy && closestImpact) {
-            closestEnemy.health -= projectile.damage;
-            closestEnemy.hitFlash = 1;
-            projectile.position.x = prevX + (nextX - prevX) * closestImpact.fraction;
-            projectile.position.y = prevY + (nextY - prevY) * closestImpact.fraction;
-            this.createImpact(projectile.position, projectile.color, closestImpact.normal, 4);
-            if (closestEnemy.health <= 0) {
-              this.destroyEnemy(closestEnemyIndex, closestEnemy, projectile.velocity);
-            }
-            if (projectile.blastRadius > 0) {
-              this.detonateFlak(projectile, closestEnemy.id);
-            }
-            removeProjectile = true;
-          }
-        } else {
-          collisionBuffer.length = 0;
-          for (let enemyIndex = 0; enemyIndex < this.enemies.length; enemyIndex += 1) {
-            const enemy = this.enemies[enemyIndex];
-            if (!enemy || (hitEnemies !== null && hitEnemies.has(enemy.id))) {
-              continue;
-            }
-            const collision = ENEMIES[enemy.kind].collision;
-            if (collision.type === "box") {
-              if (
-                enemy.position.x + collision.halfWidth < segMinX ||
-                enemy.position.x - collision.halfWidth > segMaxX ||
-                enemy.position.y + collision.halfHeight < segMinY ||
-                enemy.position.y - collision.halfHeight > segMaxY
-              ) {
-                continue;
-              }
-            } else {
-              if (
-                enemy.position.x + collision.radius < segMinX ||
-                enemy.position.x - collision.radius > segMaxX ||
-                enemy.position.y + collision.radius < segMinY ||
-                enemy.position.y - collision.radius > segMaxY
-              ) {
-                continue;
-              }
-            }
-            const impact = this.enemyProjectileImpact(enemy, prevPoint, nextPoint, radius);
-            if (impact !== null) {
-              collisionBuffer.push({ enemy, impact });
-            }
-          }
-          if (collisionBuffer.length > 1) {
-            collisionBuffer.sort((left, right) => left.impact.fraction - right.impact.fraction);
-          }
-
-          for (let hitIndex = 0; hitIndex < collisionBuffer.length; hitIndex += 1) {
-            const collision = collisionBuffer[hitIndex];
-            if (!collision) {
-              continue;
-            }
-            const { enemy, impact } = collision;
-            const enemyIndex = this.enemies.indexOf(enemy);
-            if (enemyIndex < 0) {
-              continue;
-            }
-            if (projectile.hitEnemies === null) {
-              projectile.hitEnemies = new Set([enemy.id]);
-            } else {
-              projectile.hitEnemies.add(enemy.id);
-            }
-            const laserImpact =
-              projectile.penetration === null
-                ? null
-                : resolveLaserImpact(projectile.penetration, ENEMIES[enemy.kind].resistance);
-            enemy.health -= laserImpact?.reflects ? projectile.damage / 3 : projectile.damage;
-            enemy.hitFlash = 1;
-            projectile.position.x = prevX + (nextX - prevX) * impact.fraction;
-            projectile.position.y = prevY + (nextY - prevY) * impact.fraction;
-            this.createImpact(
-              projectile.position,
-              projectile.color,
-              impact.normal,
-              laserImpact?.reflects ? 8 : 4,
-            );
-            if (enemy.health <= 0) {
-              this.destroyEnemy(enemyIndex, enemy, projectile.velocity);
-            }
-            if (laserImpact?.reflects) {
-              projectile.penetration = laserImpact.remainingPenetration;
-              projectile.friendly = false;
-              projectile.velocity = reflectVector(projectile.velocity, impact.normal);
-              const speed = projectile.velocity.length;
-              if (speed > 0) {
-                projectile.position.x += (projectile.velocity.x / speed) * 1.5;
-                projectile.position.y += (projectile.velocity.y / speed) * 1.5;
-              }
-              projectile.turnTarget = null;
-              break;
-            }
-            if (laserImpact) {
-              projectile.penetration = laserImpact.remainingPenetration;
-              if (projectile.penetration < 1) {
-                removeProjectile = true;
-                break;
-              }
-              continue;
-            }
-            if (projectile.blastRadius > 0) {
-              this.detonateFlak(projectile, enemy.id);
-              removeProjectile = true;
-              break;
-            }
-            if (projectile.pierce <= 0) {
-              removeProjectile = true;
-              break;
-            }
-            projectile.pierce -= 1;
-          }
-          if (!removeProjectile && projectile.friendly) {
-            projectile.position.x = nextX;
-            projectile.position.y = nextY;
-          }
-        }
-      } else {
-        let blockingMount: WeaponMount | null = null;
-        let closestFraction = Number.POSITIVE_INFINITY;
-        for (const mount of player.weapons) {
-          const definition = WEAPONS[mount.id];
-          const fraction = segmentCircleHitFraction(
-            prevPoint,
-            nextPoint,
-            mount.worldPosition,
-            projectile.radius + definition.collisionRadius,
-          );
-          if (fraction !== null && fraction < closestFraction) {
-            closestFraction = fraction;
-            blockingMount = mount;
-          }
-        }
-        const hullFraction = segmentCircleHitFraction(
-          prevPoint,
-          nextPoint,
-          player.position,
-          projectile.radius + playerRadius,
-        );
-        const hitHull = hullFraction !== null && hullFraction < closestFraction;
-        const impactFraction = hitHull ? hullFraction : closestFraction;
-        if (impactFraction !== null && Number.isFinite(impactFraction)) {
-          projectile.position.x = prevX + (nextX - prevX) * impactFraction;
-          projectile.position.y = prevY + (nextY - prevY) * impactFraction;
-        }
-
-        if (hitHull) {
-          this.createImpact(
-            projectile.position,
-            projectile.color,
-            Vector.fromAngle(projectile.velocity.angle + Math.PI),
-            6,
-          );
-          this.damagePlayer(projectile.damage);
-          removeProjectile = true;
-        } else if (blockingMount) {
-          this.createImpact(
-            projectile.position,
-            projectile.color,
-            Vector.fromAngle(projectile.velocity.angle + Math.PI),
-            5,
-          );
-          this.damageWeapon(blockingMount, projectile.damage);
+        if (this.resolveFriendlyProjectileHits(projectile, prevX, prevY, nextX, nextY)) {
           removeProjectile = true;
         }
+      } else if (
+        this.resolveEnemyProjectileHit(player, playerRadius, projectile, prevX, prevY, nextX, nextY)
+      ) {
+        removeProjectile = true;
       }
 
       if (removeProjectile) {
@@ -1301,6 +1100,229 @@ export class Game {
         break;
       }
     }
+  }
+
+  private enemyOverlapsAabb(
+    enemy: Enemy,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): boolean {
+    const collision = ENEMIES[enemy.kind].collision;
+    if (collision.type === "box") {
+      return (
+        enemy.position.x + collision.halfWidth >= minX &&
+        enemy.position.x - collision.halfWidth <= maxX &&
+        enemy.position.y + collision.halfHeight >= minY &&
+        enemy.position.y - collision.halfHeight <= maxY
+      );
+    }
+    return (
+      enemy.position.x + collision.radius >= minX &&
+      enemy.position.x - collision.radius <= maxX &&
+      enemy.position.y + collision.radius >= minY &&
+      enemy.position.y - collision.radius <= maxY
+    );
+  }
+
+  private resolveFriendlyProjectileHits(
+    projectile: Projectile,
+    prevX: number,
+    prevY: number,
+    nextX: number,
+    nextY: number,
+  ): boolean {
+    const radius = projectile.radius;
+    const segMinX = (prevX < nextX ? prevX : nextX) - radius;
+    const segMaxX = (prevX > nextX ? prevX : nextX) + radius;
+    const segMinY = (prevY < nextY ? prevY : nextY) - radius;
+    const segMaxY = (prevY > nextY ? prevY : nextY) + radius;
+    const hitEnemies = projectile.hitEnemies;
+    const prevPoint = this.prevPoint;
+    const nextPoint = this.nextPoint;
+
+    if (projectile.pierce <= 0 && projectile.penetration === null) {
+      let closestEnemy: Enemy | null = null;
+      let closestEnemyIndex = -1;
+      let closestImpact: SegmentHit | null = null;
+
+      for (let enemyIndex = 0; enemyIndex < this.enemies.length; enemyIndex += 1) {
+        const enemy = this.enemies[enemyIndex];
+        if (
+          !enemy ||
+          (hitEnemies !== null && hitEnemies.has(enemy.id)) ||
+          !this.enemyOverlapsAabb(enemy, segMinX, segMaxX, segMinY, segMaxY)
+        ) {
+          continue;
+        }
+        const impact = this.enemyProjectileImpact(enemy, prevPoint, nextPoint, radius);
+        if (impact !== null && (closestImpact === null || impact.fraction < closestImpact.fraction)) {
+          closestEnemy = enemy;
+          closestEnemyIndex = enemyIndex;
+          closestImpact = impact;
+        }
+      }
+
+      if (!closestEnemy || !closestImpact) {
+        return false;
+      }
+      closestEnemy.health -= projectile.damage;
+      closestEnemy.hitFlash = 1;
+      projectile.position.x = prevX + (nextX - prevX) * closestImpact.fraction;
+      projectile.position.y = prevY + (nextY - prevY) * closestImpact.fraction;
+      this.createImpact(projectile.position, projectile.color, closestImpact.normal, 4);
+      if (closestEnemy.health <= 0) {
+        this.destroyEnemy(closestEnemyIndex, closestEnemy, projectile.velocity);
+      }
+      if (projectile.blastRadius > 0) {
+        this.detonateFlak(projectile, closestEnemy.id);
+      }
+      return true;
+    }
+
+    const collisionBuffer = this.collisionBuffer;
+    collisionBuffer.length = 0;
+    for (let enemyIndex = 0; enemyIndex < this.enemies.length; enemyIndex += 1) {
+      const enemy = this.enemies[enemyIndex];
+      if (
+        !enemy ||
+        (hitEnemies !== null && hitEnemies.has(enemy.id)) ||
+        !this.enemyOverlapsAabb(enemy, segMinX, segMaxX, segMinY, segMaxY)
+      ) {
+        continue;
+      }
+      const impact = this.enemyProjectileImpact(enemy, prevPoint, nextPoint, radius);
+      if (impact !== null) {
+        collisionBuffer.push({ enemy, impact });
+      }
+    }
+    if (collisionBuffer.length > 1) {
+      collisionBuffer.sort((left, right) => left.impact.fraction - right.impact.fraction);
+    }
+
+    let removeProjectile = false;
+    for (let hitIndex = 0; hitIndex < collisionBuffer.length; hitIndex += 1) {
+      const collision = collisionBuffer[hitIndex];
+      if (!collision) {
+        continue;
+      }
+      const { enemy, impact } = collision;
+      const enemyIndex = this.enemies.indexOf(enemy);
+      if (enemyIndex < 0) {
+        continue;
+      }
+      if (projectile.hitEnemies === null) {
+        projectile.hitEnemies = new Set([enemy.id]);
+      } else {
+        projectile.hitEnemies.add(enemy.id);
+      }
+      const laserImpact =
+        projectile.penetration === null
+          ? null
+          : resolveLaserImpact(projectile.penetration, ENEMIES[enemy.kind].resistance);
+      enemy.health -= laserImpact?.reflects ? projectile.damage / 3 : projectile.damage;
+      enemy.hitFlash = 1;
+      projectile.position.x = prevX + (nextX - prevX) * impact.fraction;
+      projectile.position.y = prevY + (nextY - prevY) * impact.fraction;
+      this.createImpact(
+        projectile.position,
+        projectile.color,
+        impact.normal,
+        laserImpact?.reflects ? 8 : 4,
+      );
+      if (enemy.health <= 0) {
+        this.destroyEnemy(enemyIndex, enemy, projectile.velocity);
+      }
+      if (laserImpact?.reflects) {
+        projectile.penetration = laserImpact.remainingPenetration;
+        projectile.friendly = false;
+        projectile.velocity = reflectVector(projectile.velocity, impact.normal);
+        const speed = projectile.velocity.length;
+        if (speed > 0) {
+          projectile.position.x += (projectile.velocity.x / speed) * 1.5;
+          projectile.position.y += (projectile.velocity.y / speed) * 1.5;
+        }
+        projectile.turnTarget = null;
+        break;
+      }
+      if (laserImpact) {
+        projectile.penetration = laserImpact.remainingPenetration;
+        if (projectile.penetration < 1) {
+          removeProjectile = true;
+          break;
+        }
+        continue;
+      }
+      if (projectile.blastRadius > 0) {
+        this.detonateFlak(projectile, enemy.id);
+        removeProjectile = true;
+        break;
+      }
+      if (projectile.pierce <= 0) {
+        removeProjectile = true;
+        break;
+      }
+      projectile.pierce -= 1;
+    }
+
+    if (!removeProjectile && projectile.friendly) {
+      projectile.position.x = nextX;
+      projectile.position.y = nextY;
+    }
+    return removeProjectile;
+  }
+
+  private resolveEnemyProjectileHit(
+    player: Player,
+    playerRadius: number,
+    projectile: Projectile,
+    prevX: number,
+    prevY: number,
+    nextX: number,
+    nextY: number,
+  ): boolean {
+    let blockingMount: WeaponMount | null = null;
+    let closestFraction = Number.POSITIVE_INFINITY;
+    for (const mount of player.weapons) {
+      const definition = WEAPONS[mount.id];
+      const fraction = segmentCircleHitFraction(
+        this.prevPoint,
+        this.nextPoint,
+        mount.worldPosition,
+        projectile.radius + definition.collisionRadius,
+      );
+      if (fraction !== null && fraction < closestFraction) {
+        closestFraction = fraction;
+        blockingMount = mount;
+      }
+    }
+    const hullFraction = segmentCircleHitFraction(
+      this.prevPoint,
+      this.nextPoint,
+      player.position,
+      projectile.radius + playerRadius,
+    );
+    const hitHull = hullFraction !== null && hullFraction < closestFraction;
+    const impactFraction = hitHull ? hullFraction : closestFraction;
+    if (impactFraction === null || !Number.isFinite(impactFraction)) {
+      return false;
+    }
+    projectile.position.x = prevX + (nextX - prevX) * impactFraction;
+    projectile.position.y = prevY + (nextY - prevY) * impactFraction;
+    const impactDirection = { x: -projectile.velocity.x, y: -projectile.velocity.y };
+
+    if (hitHull) {
+      this.createImpact(projectile.position, projectile.color, impactDirection, 6);
+      this.damagePlayer(projectile.damage);
+      return true;
+    }
+    if (blockingMount) {
+      this.createImpact(projectile.position, projectile.color, impactDirection, 5);
+      this.damageWeapon(blockingMount, projectile.damage);
+      return true;
+    }
+    return false;
   }
 
   private updateParticles(delta: number): void {
@@ -2121,10 +2143,6 @@ export class Game {
     );
     if (Math.abs(nextWorldHeight - this.worldHeight) > 0.5) {
       const ratio = nextWorldHeight / this.worldHeight;
-      if (this.player) {
-        this.player.position.y *= ratio;
-        this.syncMountTransforms(this.player);
-      }
       for (const enemy of this.enemies) enemy.position.y *= ratio;
       for (const projectile of this.projectiles) projectile.position.y *= ratio;
       for (const particle of this.particles) particle.position.y *= ratio;
@@ -2134,6 +2152,11 @@ export class Game {
       for (const formation of this.scheduledFormations) formation.preferredTop *= ratio;
       this.worldHeight = nextWorldHeight;
       this.input.setWorldHeight(nextWorldHeight);
+      if (this.player) {
+        this.player.position.y *= ratio;
+        this.clampPlayerToWorld(this.player);
+        this.syncMountTransforms(this.player);
+      }
       resized = true;
     }
     const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);

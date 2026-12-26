@@ -180,4 +180,63 @@ describe("InputController", () => {
     expect(mockCanvas.listenerCount("pointercancel")).toBe(0);
     expect(mockCanvas.listenerCount("contextmenu")).toBe(0);
   });
+
+  it("does not prevent Space keyup on UI buttons when gameplay input is disabled", () => {
+    const input = new InputController(
+      mockCanvas as unknown as HTMLCanvasElement,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const menuSpaceUp = createKeyEvent({ code: "Space" });
+    mockWindow.dispatch("keyup", menuSpaceUp);
+    expect(menuSpaceUp.preventDefault).not.toHaveBeenCalled();
+
+    input.setEnabled(true);
+    const flightSpaceDown = createKeyEvent({ code: "Space" });
+    mockWindow.dispatch("keydown", flightSpaceDown);
+    expect(input.firing).toBe(true);
+    expect(flightSpaceDown.preventDefault).toHaveBeenCalledTimes(1);
+
+    const flightSpaceUp = createKeyEvent({ code: "Space" });
+    mockWindow.dispatch("keyup", flightSpaceUp);
+    expect(input.firing).toBe(false);
+    expect(flightSpaceUp.preventDefault).toHaveBeenCalledTimes(1);
+
+    input.dispose();
+  });
+
+  it("clears stuck mouse firing if pointermove reports no primary button pressed", () => {
+    const input = new InputController(
+      mockCanvas as unknown as HTMLCanvasElement,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    input.setEnabled(true);
+
+    mockCanvas.dispatch("pointerdown", {
+      button: 0,
+      buttons: 1,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 400,
+      clientY: 300,
+      preventDefault: vi.fn(),
+    });
+    expect(input.firing).toBe(true);
+
+    // Simulate a missed pointerup where a subsequent pointermove shows buttons === 0.
+    mockCanvas.dispatch("pointermove", {
+      buttons: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 420,
+      clientY: 310,
+    });
+    expect(input.firing).toBe(false);
+
+    input.dispose();
+  });
 });

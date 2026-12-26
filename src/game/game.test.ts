@@ -382,4 +382,319 @@ describe("Game lifecycle and state integrity", () => {
 
     game.dispose();
   });
+
+  it("despawns non-boss enemies knocked off the right edge instead of leaking threat", () => {
+    const game = new Game(mockCanvas as unknown as HTMLCanvasElement, {
+      onStateChange: () => {},
+      onSnapshot: () => {},
+    });
+    game.start("rounded");
+    const internals = game as unknown as {
+      enemies: {
+        id: number;
+        kind: "zipper" | "scout";
+        position: Vector;
+        velocity: Vector;
+        radius: number;
+        health: number;
+        maxHealth: number;
+        reward: number;
+        contactDamage: number;
+        age: number;
+        phase: number;
+        inFormation: boolean;
+        pathOffset: number;
+        shootCooldown: number;
+        hitFlash: number;
+      }[];
+      scheduledFormations: unknown[];
+      spawnCooldown: number;
+    };
+    internals.scheduledFormations.length = 0;
+    internals.spawnCooldown = 99;
+    internals.enemies.push(
+      // Knocked-back zipper escaping eastward off-screen
+      {
+        id: 201,
+        kind: "zipper",
+        position: new Vector(1340, 260),
+        velocity: new Vector(450, 0),
+        radius: 14,
+        health: 20,
+        maxHealth: 28,
+        reward: 18,
+        contactDamage: 17,
+        age: 1,
+        phase: 0,
+        inFormation: false,
+        pathOffset: 260,
+        shootCooldown: Number.POSITIVE_INFINITY,
+        hitFlash: 0,
+      },
+      // Freshly spawned scout entering westward from off-screen (must NOT despawn!)
+      {
+        id: 202,
+        kind: "scout",
+        position: new Vector(1360, 320),
+        velocity: new Vector(-175, 0),
+        radius: 14,
+        health: 22,
+        maxHealth: 22,
+        reward: 12,
+        contactDamage: 14,
+        age: 0,
+        phase: 0,
+        inFormation: true,
+        pathOffset: 320,
+        shootCooldown: Number.POSITIVE_INFINITY,
+        hitFlash: 0,
+      },
+    );
+
+    stepFrame(20);
+
+    expect(internals.enemies.map((e) => e.id)).toEqual([202]);
+
+    game.dispose();
+  });
+
+  it("handles rail piercing, flak splash, laser wall reflection, and mount interception", () => {
+    const game = new Game(mockCanvas as unknown as HTMLCanvasElement, {
+      onStateChange: () => {},
+      onSnapshot: () => {},
+    });
+    game.start("rounded");
+    expect(game.purchaseWeapon("rapid")).toBe(true);
+
+    const internals = game as unknown as {
+      player: {
+        position: Vector;
+        health: number;
+        invulnerable: number;
+        weapons: { id: string; health: number; worldPosition: Vector }[];
+      };
+      enemies: {
+        id: number;
+        kind: "scout" | "wall";
+        position: Vector;
+        velocity: Vector;
+        radius: number;
+        health: number;
+        maxHealth: number;
+        reward: number;
+        contactDamage: number;
+        age: number;
+        phase: number;
+        inFormation: boolean;
+        pathOffset: number;
+        shootCooldown: number;
+        hitFlash: number;
+      }[];
+      projectiles: {
+        position: Vector;
+        velocity: Vector;
+        radius: number;
+        damage: number;
+        life: number;
+        color: string;
+        friendly: boolean;
+        pierce: number;
+        hitEnemies: Set<number> | null;
+        turnTarget: number | null;
+        beamLength: number;
+        penetration: number | null;
+        blastRadius: number;
+      }[];
+      scheduledFormations: unknown[];
+      spawnCooldown: number;
+    };
+    internals.scheduledFormations.length = 0;
+    internals.spawnCooldown = 99;
+    internals.player.invulnerable = 0;
+    const initialHull = internals.player.health;
+    const rapidMount = internals.player.weapons[0]!;
+    const initialMountHealth = rapidMount.health;
+
+    // 1. Rail piercing two aligned scouts in a single step
+    internals.enemies.push(
+      {
+        id: 301,
+        kind: "scout",
+        position: new Vector(420, 120),
+        velocity: new Vector(0, 0),
+        radius: 14,
+        health: 30,
+        maxHealth: 30,
+        reward: 12,
+        contactDamage: 14,
+        age: 0,
+        phase: 0,
+        inFormation: true,
+        pathOffset: 120,
+        shootCooldown: Number.POSITIVE_INFINITY,
+        hitFlash: 0,
+      },
+      {
+        id: 302,
+        kind: "scout",
+        position: new Vector(445, 120),
+        velocity: new Vector(0, 0),
+        radius: 14,
+        health: 30,
+        maxHealth: 30,
+        reward: 12,
+        contactDamage: 14,
+        age: 0,
+        phase: 0,
+        inFormation: true,
+        pathOffset: 120,
+        shootCooldown: Number.POSITIVE_INFINITY,
+        hitFlash: 0,
+      },
+    );
+    internals.projectiles.push({
+      position: new Vector(400, 120),
+      velocity: new Vector(1800, 0),
+      radius: 4,
+      damage: 40,
+      life: 1,
+      color: "#70f0b1",
+      friendly: true,
+      pierce: 2,
+      hitEnemies: new Set(),
+      turnTarget: null,
+      beamLength: 0,
+      penetration: null,
+      blastRadius: 0,
+    });
+
+    // 2. Flak detonating on primary target and splashing a nearby scout
+    internals.enemies.push(
+      {
+        id: 303,
+        kind: "scout",
+        position: new Vector(620, 260),
+        velocity: new Vector(0, 0),
+        radius: 14,
+        health: 20,
+        maxHealth: 20,
+        reward: 12,
+        contactDamage: 14,
+        age: 0,
+        phase: 0,
+        inFormation: true,
+        pathOffset: 260,
+        shootCooldown: Number.POSITIVE_INFINITY,
+        hitFlash: 0,
+      },
+      {
+        id: 304,
+        kind: "scout",
+        position: new Vector(655, 260),
+        velocity: new Vector(0, 0),
+        radius: 14,
+        health: 50,
+        maxHealth: 50,
+        reward: 12,
+        contactDamage: 14,
+        age: 0,
+        phase: 0,
+        inFormation: true,
+        pathOffset: 260,
+        shootCooldown: Number.POSITIVE_INFINITY,
+        hitFlash: 0,
+      },
+    );
+    internals.projectiles.push({
+      position: new Vector(600, 260),
+      velocity: new Vector(900, 0),
+      radius: 6,
+      damage: 30,
+      life: 1,
+      color: "#ffb66e",
+      friendly: true,
+      pierce: 0,
+      hitEnemies: null,
+      turnTarget: null,
+      beamLength: 0,
+      penetration: null,
+      blastRadius: 70,
+    });
+
+    // 3. Underpowered laser reflecting off an armored wall
+    internals.enemies.push({
+      id: 305,
+      kind: "wall",
+      position: new Vector(800, 440),
+      velocity: new Vector(0, 0),
+      radius: 60,
+      health: 175,
+      maxHealth: 175,
+      reward: 85,
+      contactDamage: 28,
+      age: 0,
+      phase: 0,
+      inFormation: true,
+      pathOffset: 440,
+      shootCooldown: Number.POSITIVE_INFINITY,
+      hitFlash: 0,
+    });
+    const laser = {
+      position: new Vector(760, 440),
+      velocity: new Vector(2400, 0),
+      radius: 2.5,
+      damage: 15,
+      life: 1,
+      color: "#ff5f84",
+      friendly: true,
+      pierce: 0,
+      hitEnemies: new Set<number>(),
+      turnTarget: null,
+      beamLength: 115,
+      penetration: 2,
+      blastRadius: 0,
+    };
+    internals.projectiles.push(laser);
+
+    // 4. Enemy projectile intercepted by the physical rapid mount before reaching the hull
+    internals.projectiles.push({
+      position: new Vector(rapidMount.worldPosition.x + 18, rapidMount.worldPosition.y),
+      velocity: new Vector(-600, 0),
+      radius: 5,
+      damage: 10,
+      life: 2,
+      color: "#ffbf66",
+      friendly: false,
+      pierce: 0,
+      hitEnemies: null,
+      turnTarget: null,
+      beamLength: 0,
+      penetration: null,
+      blastRadius: 0,
+    });
+
+    stepFrame(30);
+
+    // Both rail targets died, flak primary died and nearby target took splash damage
+    expect(internals.enemies.find((e) => e.id === 301)).toBeUndefined();
+    expect(internals.enemies.find((e) => e.id === 302)).toBeUndefined();
+    expect(internals.enemies.find((e) => e.id === 303)).toBeUndefined();
+    const splashed = internals.enemies.find((e) => e.id === 304);
+    expect(splashed).toBeDefined();
+    expect(splashed!.health).toBeLessThan(50);
+
+    // Laser reflected off the armored wall (became hostile & reversed X velocity)
+    expect(laser.friendly).toBe(false);
+    expect(laser.velocity.x).toBeLessThan(0);
+
+    // Rapid mount absorbed the enemy shot; hull stayed intact
+    expect(rapidMount.health).toBe(initialMountHealth - 10);
+    expect(internals.player.health).toBe(initialHull);
+
+    // Repairing the mount restores full integrity
+    expect(game.repairWeapon("rapid")).toBe(true);
+    expect(rapidMount.health).toBe(initialMountHealth);
+
+    game.dispose();
+  });
 });

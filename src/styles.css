@@ -208,8 +208,8 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-.health-readout {
-  display: grid !important;
+.hud > .health-readout {
+  display: grid;
   grid-template-columns: auto minmax(60px, 1fr) auto;
 }
 

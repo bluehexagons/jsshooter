@@ -159,6 +159,9 @@ export class InputController {
       return;
     }
     if (event.pointerType === "mouse" || event.pointerType === "pen") {
+      if (this.mouseFiring && typeof event.buttons === "number" && (event.buttons & 1) === 0) {
+        this.mouseFiring = false;
+      }
       this.aim.x = position.x;
       this.aim.y = position.y;
     }
@@ -223,8 +226,10 @@ export class InputController {
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
     this.keys.delete(event.code);
     if (event.code === "Space") {
+      if (this.keyboardFiring || this.enabled) {
+        event.preventDefault();
+      }
       this.keyboardFiring = false;
-      event.preventDefault();
     }
   };
 
