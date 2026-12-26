@@ -56,6 +56,7 @@ import {
 } from "./spawning";
 import type {
   BackdropDebris,
+  CombatBanner,
   Enemy,
   GameCallbacks,
   GameSnapshot,
@@ -130,6 +131,13 @@ function createDebrisVertices(sides: number, size: number): readonly Point[] {
   return vertices;
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export class Game {
   private readonly renderer: GameRenderer;
   private readonly audio: GameAudio;
@@ -147,7 +155,9 @@ export class Game {
   private readonly occupiedLaneBuffer: number[] = [];
   private readonly prevPoint: Point = { x: 0, y: 0 };
   private readonly nextPoint: Point = { x: 0, y: 0 };
+  private readonly shakeOffset: Point = { x: 0, y: 0 };
   private player: Player | null = null;
+  private banner: CombatBanner | null = null;
   private state: GameState = "menu";
   private credits = 0;
   private score = 0;
@@ -160,6 +170,7 @@ export class Game {
   private lastFrameTime = performance.now();
   private uiCooldown = 0;
   private screenFlash = 0;
+  private shakeIntensity = 0;
   private worldHeight = WORLD_HEIGHT;
   private engineParticleCooldown = 0;
   private destructionCountdown = 0;
@@ -278,6 +289,10 @@ export class Game {
       { at: 3, id: "chevron", preferredTop: openingTop },
     );
     this.screenFlash = 0;
+    this.shakeIntensity = 0;
+    this.shakeOffset.x = 0;
+    this.shakeOffset.y = 0;
+    this.banner = null;
     this.input.aim.x = 600;
     this.input.aim.y = this.worldHeight / 2;
     this.setState("playing");
@@ -321,6 +336,10 @@ export class Game {
     this.lastBossWave = 0;
     this.engineParticleCooldown = 0;
     this.screenFlash = 0;
+    this.shakeIntensity = 0;
+    this.shakeOffset.x = 0;
+    this.shakeOffset.y = 0;
+    this.banner = null;
     this.destructionCountdown = 0;
     this.pendingRespawn = false;
     this.setState("menu");
@@ -561,7 +580,14 @@ export class Game {
     const nextWave = Math.floor(this.elapsed / 18) + 1;
     if (nextWave !== this.wave) {
       this.wave = nextWave;
-      this.audio.playWaveAdvance(nextWave >= 5 && nextWave % 5 === 0);
+      const isBossWave = nextWave >= 5 && nextWave % 5 === 0;
+      this.audio.playWaveAdvance(isBossWave);
+      this.showBanner(
+        `WAVE ${String(nextWave).padStart(2, "0")}`,
+        isBossWave ? "BOSS INCOMING" : null,
+        isBossWave ? "#ffc766" : "#3de3ff",
+        isBossWave ? 2.8 : 2,
+      );
       this.createBurst(new Vector(WORLD_WIDTH * 0.72, 52), "#3de3ff", 18);
       this.scheduledFormations.length = 0;
       for (const cue of formationCuesForWave(this.wave)) {
@@ -587,14 +613,14 @@ export class Game {
     }
     this.updateParticles(delta);
     this.updateWireFragments(delta);
-    this.screenFlash = Math.max(0, this.screenFlash - delta * 2.4);
+    this.updateEffectsState(delta, 2.4);
   }
 
   private updateDestruction(delta: number): void {
     this.updateStars(delta * 0.7);
     this.updateParticles(delta);
     this.updateWireFragments(delta);
-    this.screenFlash = Math.max(0, this.screenFlash - delta * 1.8);
+    this.updateEffectsState(delta, 1.8);
     this.destructionCountdown -= delta;
     if (this.destructionCountdown > 0) {
       return;
@@ -635,6 +661,45 @@ export class Game {
     this.pendingRespawn = false;
     this.saveHighScore();
     this.setState("gameover");
+  }
+
+  private showBanner(
+    title: string,
+    subtitle: string | null,
+    color: string,
+    duration: number,
+  ): void {
+    this.banner = { title, subtitle, color, life: duration, maxLife: duration };
+  }
+
+  private addScreenShake(intensity: number): void {
+    if (prefersReducedMotion()) {
+      return;
+    }
+    if (intensity > this.shakeIntensity) {
+      this.shakeIntensity = Math.min(8, intensity);
+    }
+  }
+
+  private updateEffectsState(delta: number, flashDecay: number): void {
+    this.screenFlash = Math.max(0, this.screenFlash - delta * flashDecay);
+    if (this.shakeIntensity > 0) {
+      this.shakeIntensity = Math.max(0, this.shakeIntensity - delta * 24);
+      if (this.shakeIntensity > 0.05) {
+        this.shakeOffset.x = Math.sin(this.elapsed * 95) * this.shakeIntensity;
+        this.shakeOffset.y = Math.cos(this.elapsed * 117) * this.shakeIntensity * 0.8;
+      } else {
+        this.shakeIntensity = 0;
+        this.shakeOffset.x = 0;
+        this.shakeOffset.y = 0;
+      }
+    }
+    if (this.banner) {
+      this.banner.life -= delta;
+      if (this.banner.life <= 0) {
+        this.banner = null;
+      }
+    }
   }
 
   private updateStars(delta: number): void {
@@ -1578,6 +1643,7 @@ export class Game {
 
   private detonateFlak(projectile: Projectile, primaryEnemyId: number): void {
     this.audio.playFlakDetonate();
+    this.addScreenShake(2.4);
     this.createBurst(projectile.position, projectile.color, 18);
     const blastRadius = projectile.blastRadius;
     for (let index = this.enemies.length - 1; index >= 0; index -= 1) {
@@ -1697,7 +1763,17 @@ export class Game {
     this.enemies.splice(index, 1);
     this.score += Math.round(enemy.maxHealth);
     this.credits += enemy.reward;
-    this.audio.playEnemyDestroy(enemy.kind === "boss");
+    const isBoss = enemy.kind === "boss";
+    this.audio.playEnemyDestroy(isBoss);
+    if (isBoss) {
+      this.addScreenShake(7.5);
+      this.showBanner(
+        "BOSS DESTROYED",
+        `+${enemy.reward.toLocaleString()} CR`,
+        "#70f0b1",
+        2.2,
+      );
+    }
     this.explodeEnemy(enemy, impulse);
   }
 
@@ -1756,12 +1832,14 @@ export class Game {
     if (player.health <= 0) {
       this.beginPlayerDestruction(player);
     } else {
+      this.addScreenShake(4.5);
       this.audio.playPlayerHit();
     }
   }
 
   private beginPlayerDestruction(player: Player): void {
     this.audio.playPlayerDestroy();
+    this.addScreenShake(7);
     const impulse = player.velocity.clone();
     for (const mount of player.weapons) {
       const definition = WEAPONS[mount.id];
@@ -1795,6 +1873,12 @@ export class Game {
     this.screenFlash = 1;
     this.destructionCountdown = DESTRUCTION_DURATION;
     this.pendingRespawn = this.credits >= RESPAWN_COST;
+    this.showBanner(
+      this.pendingRespawn ? "BACKUP FRAME DEPLOYING" : "SIGNAL LOST",
+      this.pendingRespawn ? `−${RESPAWN_COST.toLocaleString()} CR` : null,
+      this.pendingRespawn ? "#3de3ff" : "#ff5c75",
+      DESTRUCTION_DURATION,
+    );
     this.setState("destroyed");
   }
 
@@ -1810,6 +1894,7 @@ export class Game {
     this.createBurst(position, definition.color, 5);
     if (mount.health <= 0) {
       this.audio.playMountDestroy();
+      this.addScreenShake(4);
       const index = player.weapons.indexOf(mount);
       if (index >= 0) {
         player.weapons.splice(index, 1);
@@ -2041,6 +2126,8 @@ export class Game {
       elapsed: this.elapsed,
       worldHeight: this.worldHeight,
       screenFlash: this.screenFlash,
+      shakeOffset: this.shakeOffset,
+      banner: this.banner,
       player: this.player,
       aim: this.input.aim,
       firing: this.input.firing,

@@ -9,6 +9,7 @@ import { type EffectParticle, effectOpacity, wrappedParallaxX } from "./effects"
 import { ENEMIES } from "./enemies";
 import type {
   BackdropDebris,
+  CombatBanner,
   Enemy,
   Nebula,
   Player,
@@ -132,6 +133,13 @@ export class GameRenderer {
 
     this.partitionParticles(frame.particles);
     this.renderBackground(frame);
+
+    const shakeX = frame.shakeOffset.x;
+    const shakeY = frame.shakeOffset.y;
+    if (shakeX !== 0 || shakeY !== 0) {
+      context.setTransform(scale, 0, 0, scale, shakeX * scale, shakeY * scale);
+    }
+
     this.renderSmokeAndGlowParticles();
     this.renderProjectiles(frame.projectiles);
 
@@ -143,8 +151,16 @@ export class GameRenderer {
     }
     this.renderWireFragments(frame.wireFragments);
     this.renderSparkAndRingParticles();
+
+    if (shakeX !== 0 || shakeY !== 0) {
+      context.setTransform(scale, 0, 0, scale, 0, 0);
+    }
+
     if (frame.touchMove && frame.state === "playing") {
       this.renderTouchMoveStick(frame.touchMove);
+    }
+    if (frame.banner) {
+      this.renderCombatBanner(frame.banner);
     }
 
     if (frame.screenFlash > 0) {
@@ -949,6 +965,47 @@ export class GameRenderer {
     context.stroke();
   }
 
+  private renderCombatBanner(banner: CombatBanner): void {
+    const progress = 1 - clamp(banner.life / banner.maxLife, 0, 1);
+    const fadeIn = Math.min(1, progress / 0.15);
+    const fadeOut = Math.min(1, (1 - progress) / 0.32);
+    const opacity = Math.min(fadeIn, fadeOut);
+    if (opacity <= 0.01) {
+      return;
+    }
+
+    const context = this.context;
+    const centerX = WORLD_WIDTH / 2;
+    const y = 72;
+    context.save();
+    context.globalAlpha = opacity;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+
+    context.strokeStyle = banner.color;
+    context.lineWidth = 1;
+    context.globalAlpha = opacity * 0.45;
+    context.beginPath();
+    context.moveTo(centerX - 180, y);
+    context.lineTo(centerX - 96, y);
+    context.moveTo(centerX + 96, y);
+    context.lineTo(centerX + 180, y);
+    context.stroke();
+
+    context.globalAlpha = opacity;
+    context.fillStyle = banner.color;
+    context.font = '600 18px "Space Grotesk", system-ui, sans-serif';
+    context.fillText(banner.title, centerX, y);
+
+    if (banner.subtitle) {
+      context.globalAlpha = opacity * 0.82;
+      context.fillStyle = "#eef7ff";
+      context.font = '500 11px "IBM Plex Mono", ui-monospace, monospace';
+      context.fillText(banner.subtitle, centerX, y + 20);
+    }
+    context.restore();
+  }
+
   private renderWeaponMount(player: Player, mount: WeaponMount, time: number): void {
     const context = this.context;
     const definition = WEAPONS[mount.id];
@@ -1001,6 +1058,45 @@ export class GameRenderer {
         width * ratio,
         2,
       );
+    }
+
+    if (definition.ammoCapacity !== null) {
+      const empty =
+        mount.id === "laser"
+          ? mount.burstShots <= 0 && (mount.ammo ?? 0) <= 0
+          : (mount.clipAmmo ?? 0) <= 0 && (mount.ammo ?? 0) <= 0;
+      if (empty) {
+        const pulse = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(time * 9));
+        context.strokeStyle = "#ffc766";
+        context.globalAlpha = pulse;
+        context.lineWidth = 1.25;
+        context.setLineDash([4, 4]);
+        context.beginPath();
+        context.arc(position.x, position.y, definition.collisionRadius + 4, 0, TWO_PI);
+        context.stroke();
+        context.setLineDash([]);
+        context.globalAlpha = 1;
+      } else if (mount.id === "pulse" && mount.cooldown > definition.cooldown + 0.05) {
+        const reloadDuration = pulseReloadTime(mount.level);
+        const progress = clamp(
+          1 - (mount.cooldown - definition.cooldown) / reloadDuration,
+          0,
+          1,
+        );
+        context.strokeStyle = definition.color;
+        context.globalAlpha = 0.65;
+        context.lineWidth = 1.5;
+        context.beginPath();
+        context.arc(
+          position.x,
+          position.y,
+          definition.collisionRadius + 4,
+          -Math.PI / 2,
+          -Math.PI / 2 + progress * TWO_PI,
+        );
+        context.stroke();
+        context.globalAlpha = 1;
+      }
     }
   }
 

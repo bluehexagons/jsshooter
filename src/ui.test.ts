@@ -383,8 +383,13 @@ describe("GameUiController", () => {
     raw.resumeButton.click();
     expect(actions.resume).toHaveBeenCalledTimes(1);
 
-    ui.updateState("gameover", makeSnapshot({ state: "gameover", score: 500, highScore: 1200 }));
+    ui.updateState(
+      "gameover",
+      makeSnapshot({ state: "gameover", wave: 4, elapsed: 95, score: 1500, highScore: 1500 }),
+    );
     expect(raw.statusTitle.textContent).toBe("Ship destroyed");
+    expect(raw.statusCopy.textContent).toContain("Wave 04 · 1:35 · Score 1,500");
+    expect(raw.statusCopy.textContent).toContain("(new best!)");
     expect(raw.resumeButton.textContent).toBe("Fly again");
     expect(raw.resumeButton.focus).toHaveBeenCalledTimes(1);
 

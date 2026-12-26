@@ -270,9 +270,13 @@ export class GameUiController {
         "The simulation is frozen. Press P or Esc to resume, or tune your loadout below.";
       this.elements.resumeButton.textContent = "Resume";
     } else if (state === "gameover") {
+      const newBest = snapshot.score > 0 && snapshot.score >= snapshot.highScore;
+      const bestLabel = newBest
+        ? `Best ${snapshot.highScore.toLocaleString()} (new best!)`
+        : `Best ${snapshot.highScore.toLocaleString()}`;
       this.elements.statusKicker.textContent = "Signal lost";
       this.elements.statusTitle.textContent = "Ship destroyed";
-      this.elements.statusCopy.textContent = `Score ${snapshot.score.toLocaleString()} · Best ${snapshot.highScore.toLocaleString()}. Ready another copy of this frame?`;
+      this.elements.statusCopy.textContent = `Wave ${String(snapshot.wave).padStart(2, "0")} · ${formatTime(snapshot.elapsed)} · Score ${snapshot.score.toLocaleString()} · ${bestLabel}. Ready another copy of this frame?`;
       this.elements.resumeButton.textContent = "Fly again";
       this.elements.resumeButton.focus?.({ preventScroll: true });
     }

@@ -141,12 +141,22 @@ export interface ScheduledFormation {
   preferredTop: number;
 }
 
+export interface CombatBanner {
+  title: string;
+  subtitle: string | null;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
 export interface RenderFrameState {
   state: GameState;
   time: number;
   elapsed: number;
   worldHeight: number;
   screenFlash: number;
+  shakeOffset: Point;
+  banner: CombatBanner | null;
   player: Player | null;
   aim: Point;
   firing: boolean;

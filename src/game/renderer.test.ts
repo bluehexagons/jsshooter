@@ -26,6 +26,7 @@ function createMockContext() {
     rotate: vi.fn(),
     setLineDash: vi.fn(),
     drawImage: vi.fn(),
+    fillText: vi.fn(),
     createLinearGradient: vi.fn(() => gradient),
     createRadialGradient: vi.fn(() => gradient),
     fillStyle: "",
@@ -34,6 +35,9 @@ function createMockContext() {
     shadowBlur: 0,
     lineWidth: 1,
     globalAlpha: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    font: "",
   };
 }
 
@@ -48,14 +52,18 @@ function buildFrame(overrides: Partial<RenderFrameState> = {}): RenderFrameState
     motionPhase: index * 0.4,
     feedback: triggerWeaponFeedback(createWeaponFeedback(), 0.1),
     health: WEAPONS[id].durability * 0.5,
-    ammo: WEAPONS[id].ammoCapacity,
-    burstShots: 12,
+    ammo: id === "laser" ? 0 : WEAPONS[id].ammoCapacity,
+    burstShots: id === "laser" ? 0 : 12,
     clipAmmo: id === "pulse" ? 10 : null,
     contactCooldown: 0,
     hitFlash: index % 2 === 0 ? 0.5 : 0,
     worldPosition: new Vector(180 + index * 10, 260),
     facingAngle: 0.1,
   }));
+  const pulseMount = weapons.find((weapon) => weapon.id === "pulse");
+  if (pulseMount) {
+    pulseMount.cooldown = 0.8;
+  }
 
   const player: Player = {
     position: new Vector(150, 300),
@@ -136,6 +144,14 @@ function buildFrame(overrides: Partial<RenderFrameState> = {}): RenderFrameState
     elapsed: 10,
     worldHeight: 600,
     screenFlash: 0.4,
+    shakeOffset: { x: 3, y: -2 },
+    banner: {
+      title: "WAVE 05",
+      subtitle: "BOSS INCOMING",
+      color: "#ffc766",
+      life: 1.5,
+      maxLife: 2.8,
+    },
     player,
     aim: { x: 800, y: 300 },
     firing: true,
@@ -253,6 +269,8 @@ describe("GameRenderer", () => {
     expect(ctx.drawImage).toHaveBeenCalled();
     expect(ctx.stroke).toHaveBeenCalled();
     expect(ctx.fillRect).toHaveBeenCalled();
+    expect(ctx.fillText).toHaveBeenCalledWith("WAVE 05", 600, 72);
+    expect(ctx.fillText).toHaveBeenCalledWith("BOSS INCOMING", 600, 92);
 
     // Backdrop stays cached across minor elapsed increments and small vertical dodges.
     const backdropRefreshesBefore = offscreenCtx.drawImage.mock.calls.length;

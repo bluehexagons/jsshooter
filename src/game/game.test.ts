@@ -44,6 +44,7 @@ function createMockContext() {
     rotate: vi.fn(),
     setLineDash: vi.fn(),
     drawImage: vi.fn(),
+    fillText: vi.fn(),
     createLinearGradient: vi.fn(() => gradient),
     createRadialGradient: vi.fn(() => gradient),
     fillStyle: "",
@@ -52,6 +53,9 @@ function createMockContext() {
     shadowBlur: 0,
     lineWidth: 1,
     globalAlpha: 1,
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    font: "",
   };
 }
 
@@ -710,6 +714,46 @@ describe("Game lifecycle and state integrity", () => {
     game2.setQuickAction("repair");
     expect(latestAction).toBe("repair");
     game2.dispose();
+
+    game.dispose();
+  });
+
+  it("emits wave and boss banners and respects prefers-reduced-motion for screen shake", () => {
+    const game = new Game(mockCanvas as unknown as HTMLCanvasElement, {
+      onStateChange: () => {},
+      onSnapshot: () => {},
+    });
+    game.start("rounded");
+
+    const internals = game as unknown as {
+      elapsed: number;
+      wave: number;
+      banner: { title: string; subtitle: string | null; life: number } | null;
+      shakeIntensity: number;
+      player: { invulnerable: number; health: number };
+      damagePlayer: (damage: number) => void;
+    };
+
+    // Advancing past wave 5 threshold triggers a boss wave banner.
+    internals.wave = 4;
+    internals.elapsed = 72;
+    stepFrame(20);
+    expect(internals.wave).toBe(5);
+    expect(internals.banner?.title).toBe("WAVE 05");
+    expect(internals.banner?.subtitle).toBe("BOSS INCOMING");
+
+    // Screen shake activates on player hit by default...
+    internals.player.invulnerable = 0;
+    internals.damagePlayer(10);
+    expect(internals.shakeIntensity).toBeGreaterThan(0);
+
+    // ...and is suppressed when prefers-reduced-motion: reduce is active.
+    internals.shakeIntensity = 0;
+    internals.player.invulnerable = 0;
+    (mockWindow as unknown as { matchMedia: (query: string) => { matches: boolean } }).matchMedia =
+      (query: string) => ({ matches: query.includes("prefers-reduced-motion") });
+    internals.damagePlayer(10);
+    expect(internals.shakeIntensity).toBe(0);
 
     game.dispose();
   });
