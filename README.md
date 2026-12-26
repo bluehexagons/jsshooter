@@ -56,5 +56,5 @@ The gateway keeps Vite on loopback. The native development and preview commands
 work without Basaltwater; provide trusted HTTPS separately when needed.
 
 The production build uses relative asset paths so it works from the repository's
-GitHub Pages project path or another subdirectory. Pull requests and pushes to
-`main` are tested and built; only main publishes the Pages site.
+GitHub Pages project path or another subdirectory. Pushes to `main` and manual
+workflow runs are tested, built, and published to the Pages site.
