@@ -41,11 +41,12 @@ npm run build
 npm run preview
 ```
 
-Use Node.js 24.24.0+ within 24.x (LTS) or 26.15.0+ within 26.x (Current). `.nvmrc` selects Node 24.24.0 for development and CI. Basaltwater on Debian is the reference
-development environment; ordinary Node.js development remains supported.
-Select the runtime with `nvm use`, or run `basaltw node exec -- npm run check`
-on Basaltwater. `npm run check` checks TypeScript and runs the existing tests;
-`npm run build` creates the production bundle.
+Use Node.js 26.15.0+ (`.nvmrc` selects Node 26.15.1 for development and CI).
+Basaltwater on Debian is the reference development environment; ordinary Node.js
+development remains supported. Select the runtime with `nvm use`, or run
+`basaltw node exec -- npm run check` on Basaltwater. `npm run check` checks
+TypeScript and runs the existing tests; `npm run build` creates the production
+bundle.
 
 For an authorized HTTPS preview on a phone or another device, follow the shared
 `basaltwater-web-gateway` skill and run:
