@@ -6,7 +6,6 @@ import {
   type ShipDefinition,
   type ShipId,
   WEAPONS,
-  type WeaponDefinition,
   type WeaponId,
   type WireframeSegment,
   weaponMaxDurability,
@@ -16,6 +15,12 @@ import {
   WORLD_WIDTH,
 } from "./config";
 import {
+  advanceWireFragment,
+  createWireExplosion,
+  type WireFragment,
+} from "./destruction";
+import { advanceEffectParticle, type EffectParticle } from "./effects";
+import {
   centipedeLength,
   ENEMIES,
   FORMATIONS,
@@ -23,22 +28,8 @@ import {
   type EnemyKind,
   type FormationId,
 } from "./enemies";
-import {
-  advanceWireFragment,
-  createWireExplosion,
-  type WireFragment,
-  wireFragmentOpacity,
-} from "./destruction";
-import {
-  advanceEffectParticle,
-  effectOpacity,
-  type EffectParticle,
-  type ParticleKind,
-  wrappedParallaxX,
-} from "./effects";
 import { InputController, type QuickAction } from "./input";
 import { resolveArmoryAction } from "./loadout";
-import { advanceMountMotion, animatedMountOffset, mountMotionBounds } from "./mount-motion";
 import {
   advanceCooldown,
   reflectVector,
@@ -50,6 +41,8 @@ import {
   type SegmentHit,
   usesFallbackCannon,
 } from "./mechanics";
+import { advanceMountMotion, animatedMountOffset, mountMotionBounds } from "./mount-motion";
+import { GameRenderer } from "./renderer";
 import {
   bossArrivalThreatLimit,
   chooseOpenLaneY,
@@ -60,12 +53,25 @@ import {
   randomSpawnInterval,
   threatLimit,
 } from "./spawning";
+import type {
+  BackdropDebris,
+  Enemy,
+  GameCallbacks,
+  GameSnapshot,
+  GameState,
+  Nebula,
+  Player,
+  Projectile,
+  ScheduledFormation,
+  ShopItem,
+  Star,
+  WeaponMount,
+} from "./types";
 import { circlesOverlap, clamp, type Point, Vector } from "./vector";
 import {
   advanceWeaponFeedback,
   createWeaponFeedback,
   triggerWeaponFeedback,
-  type WeaponFeedback,
 } from "./weapon-feedback";
 import {
   flakBlastRadius,
@@ -79,136 +85,7 @@ import {
   weaponDamage,
 } from "./weapons";
 
-export type GameState = "menu" | "playing" | "paused" | "destroyed" | "gameover";
-
-export interface GameSnapshot {
-  state: GameState;
-  health: number;
-  maxHealth: number;
-  credits: number;
-  wave: number;
-  score: number;
-  elapsed: number;
-  highScore: number;
-  quickAction: QuickAction;
-}
-
-export interface ShopItem {
-  definition: WeaponDefinition;
-  level: number | null;
-  hotkeySlot: number;
-  cost: number;
-  canAfford: boolean;
-  disabledReason: string | null;
-  health: number | null;
-  maxHealth: number | null;
-  repairCost: number;
-  canRepair: boolean;
-  ammo: number | null;
-  maxAmmo: number | null;
-  clipAmmo: number | null;
-  clipSize: number | null;
-  reloadCost: number;
-  canReload: boolean;
-}
-
-export interface GameCallbacks {
-  onStateChange: (state: GameState, snapshot: GameSnapshot) => void;
-  onSnapshot: (snapshot: GameSnapshot, shop: readonly ShopItem[]) => void;
-}
-
-interface Player {
-  position: Vector;
-  velocity: Vector;
-  angle: number;
-  health: number;
-  invulnerable: number;
-  baseCooldown: number;
-  weapons: WeaponMount[];
-  ship: ShipDefinition;
-  tailX: number;
-}
-
-interface WeaponMount {
-  id: WeaponId;
-  level: number;
-  cooldown: number;
-  phase: number;
-  motionPhase: number;
-  feedback: WeaponFeedback;
-  health: number;
-  ammo: number | null;
-  burstShots: number;
-  clipAmmo: number | null;
-  contactCooldown: number;
-  hitFlash: number;
-}
-
-interface Projectile {
-  position: Vector;
-  velocity: Vector;
-  radius: number;
-  damage: number;
-  life: number;
-  color: string;
-  friendly: boolean;
-  pierce: number;
-  hitEnemies: Set<number>;
-  turnTarget: number | null;
-  beamLength: number;
-  penetration: number | null;
-  blastRadius: number;
-}
-
-interface Enemy {
-  id: number;
-  kind: EnemyKind;
-  position: Vector;
-  velocity: Vector;
-  radius: number;
-  health: number;
-  maxHealth: number;
-  reward: number;
-  contactDamage: number;
-  age: number;
-  phase: number;
-  inFormation: boolean;
-  pathOffset: number;
-  shootCooldown: number;
-  hitFlash: number;
-}
-
-interface Star {
-  x: number;
-  y: number;
-  depth: number;
-  size: number;
-  twinkle: number;
-}
-
-interface Nebula {
-  x: number;
-  yRatio: number;
-  radius: number;
-  depth: number;
-  color: string;
-}
-
-interface BackdropDebris {
-  x: number;
-  y: number;
-  depth: number;
-  size: number;
-  rotation: number;
-  spin: number;
-  sides: number;
-}
-
-interface ScheduledFormation {
-  at: number;
-  id: FormationId;
-  preferredTop: number;
-}
+export type { GameCallbacks, GameSnapshot, GameState, ShopItem } from "./types";
 
 interface SpawnEnemyOptions {
   y?: number;
@@ -218,6 +95,11 @@ interface SpawnEnemyOptions {
   inFormation?: boolean;
 }
 
+interface ProjectileCollision {
+  enemy: Enemy;
+  impact: SegmentHit;
+}
+
 const REPAIR_RATE = 1.5;
 const BASE_FIRE_COOLDOWN = 0.5;
 const HIGH_SCORE_KEY = "corvus-high-score";
@@ -225,9 +107,30 @@ const RESPAWN_COST = 2500;
 const MAX_PARTICLES = 520;
 const MAX_WIRE_FRAGMENTS = 420;
 const DESTRUCTION_DURATION = 1.75;
+const SPRAY_ARC_RADIANS = (140 * Math.PI) / 180;
+
+function swapRemove<T>(items: T[], index: number): void {
+  const last = items.pop();
+  if (last !== undefined && index < items.length) {
+    items[index] = last;
+  }
+}
+
+function createDebrisVertices(sides: number, size: number): readonly Point[] {
+  const vertices: Point[] = [];
+  for (let point = 0; point < sides; point += 1) {
+    const angle = (point / sides) * Math.PI * 2;
+    const radius = size * (0.72 + Math.sin(point * 2.37 + sides) * 0.18);
+    vertices.push({
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius,
+    });
+  }
+  return vertices;
+}
 
 export class Game {
-  private readonly context: CanvasRenderingContext2D;
+  private readonly renderer: GameRenderer;
   private readonly input: InputController;
   private readonly resizeObserver: ResizeObserver;
   private readonly stars: Star[];
@@ -238,6 +141,10 @@ export class Game {
   private readonly particles: EffectParticle[] = [];
   private readonly wireFragments: WireFragment[] = [];
   private readonly scheduledFormations: ScheduledFormation[] = [];
+  private readonly collisionBuffer: ProjectileCollision[] = [];
+  private readonly occupiedLaneBuffer: number[] = [];
+  private readonly prevPoint: Point = { x: 0, y: 0 };
+  private readonly nextPoint: Point = { x: 0, y: 0 };
   private player: Player | null = null;
   private state: GameState = "menu";
   private credits = 0;
@@ -255,6 +162,8 @@ export class Game {
   private engineParticleCooldown = 0;
   private destructionCountdown = 0;
   private pendingRespawn = false;
+  private particleCursor = 0;
+  private wireFragmentCursor = 0;
   private rafId: number | null = null;
   private disposed = false;
 
@@ -266,7 +175,7 @@ export class Game {
     if (!context) {
       throw new Error("Canvas 2D is not supported by this browser.");
     }
-    this.context = context;
+    this.renderer = new GameRenderer(canvas, context);
     this.cachedHighScore = this.readHighScore();
     this.input = new InputController(
       canvas,
@@ -286,15 +195,20 @@ export class Game {
       { x: 690, yRatio: 0.82, radius: 320, depth: 0.18, color: "86, 46, 128" },
       { x: 1110, yRatio: 0.38, radius: 220, depth: 0.25, color: "26, 112, 124" },
     ];
-    this.backdropDebris = Array.from({ length: 11 }, () => ({
-      x: Math.random() * WORLD_WIDTH,
-      y: Math.random() * this.worldHeight,
-      depth: Math.random() * 0.55 + 0.15,
-      size: 10 + Math.random() * 28,
-      rotation: Math.random() * Math.PI * 2,
-      spin: (Math.random() - 0.5) * 0.18,
-      sides: 5 + Math.floor(Math.random() * 4),
-    }));
+    this.backdropDebris = Array.from({ length: 11 }, () => {
+      const size = 10 + Math.random() * 28;
+      const sides = 5 + Math.floor(Math.random() * 4);
+      return {
+        x: Math.random() * WORLD_WIDTH,
+        y: Math.random() * this.worldHeight,
+        depth: Math.random() * 0.55 + 0.15,
+        size,
+        rotation: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 0.18,
+        sides,
+        vertices: createDebrisVertices(sides, size),
+      };
+    });
 
     this.resizeObserver = new ResizeObserver(this.resizeCanvas);
     this.resizeObserver.observe(canvas);
@@ -336,6 +250,8 @@ export class Game {
     this.enemies.length = 0;
     this.particles.length = 0;
     this.wireFragments.length = 0;
+    this.particleCursor = 0;
+    this.wireFragmentCursor = 0;
     this.credits = 150;
     this.score = 0;
     this.elapsed = 0;
@@ -387,6 +303,8 @@ export class Game {
     this.particles.length = 0;
     this.wireFragments.length = 0;
     this.scheduledFormations.length = 0;
+    this.particleCursor = 0;
+    this.wireFragmentCursor = 0;
     this.credits = 0;
     this.score = 0;
     this.elapsed = 0;
@@ -450,8 +368,11 @@ export class Game {
       clipAmmo: id === "pulse" ? pulseClipSize(1) : null,
       contactCooldown: 0,
       hitFlash: 0,
+      worldPosition: player.position.clone(),
+      facingAngle: player.angle,
     });
     this.clampPlayerToWorld(player);
+    this.syncMountTransforms(player);
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
@@ -662,7 +583,7 @@ export class Game {
       }
       for (let index = this.projectiles.length - 1; index >= 0; index -= 1) {
         if (!this.projectiles[index]?.friendly) {
-          this.projectiles.splice(index, 1);
+          swapRemove(this.projectiles, index);
         }
       }
       this.createBurst(this.player.position, "#3de3ff", 22);
@@ -696,17 +617,25 @@ export class Game {
 
   private updatePlayer(player: Player, delta: number): void {
     const movement = this.input.movement;
-    const desiredVelocity = movement.clone().scale(player.ship.speed);
+    const desiredX = movement.x * player.ship.speed;
+    const desiredY = movement.y * player.ship.speed;
     const responsiveness = 1 - Math.exp(-delta * 11);
-    player.velocity.x += (desiredVelocity.x - player.velocity.x) * responsiveness;
-    player.velocity.y += (desiredVelocity.y - player.velocity.y) * responsiveness;
-    player.position.add(player.velocity.clone().scale(delta));
+    player.velocity.x += (desiredX - player.velocity.x) * responsiveness;
+    player.velocity.y += (desiredY - player.velocity.y) * responsiveness;
+    player.position.x += player.velocity.x * delta;
+    player.position.y += player.velocity.y * delta;
     player.position.x += (110 - player.position.x) * Math.min(1, delta * 0.42);
     player.position.x = clamp(player.position.x, 35, WORLD_WIDTH * 0.62);
     player.position.y = clamp(player.position.y, 35, this.worldHeight - 35);
-    player.angle = Vector.between(player.position, this.input.aim).angle;
+    player.angle = Math.atan2(
+      this.input.aim.y - player.position.y,
+      this.input.aim.x - player.position.x,
+    );
     this.clampPlayerToWorld(player);
-    player.angle = Vector.between(player.position, this.input.aim).angle;
+    player.angle = Math.atan2(
+      this.input.aim.y - player.position.y,
+      this.input.aim.x - player.position.x,
+    );
     player.invulnerable = Math.max(0, player.invulnerable - delta);
     player.baseCooldown = advanceCooldown(player.baseCooldown, delta);
     this.updateEngineTrail(player, delta);
@@ -727,6 +656,8 @@ export class Game {
       weapon.contactCooldown = Math.max(0, weapon.contactCooldown - delta);
       weapon.hitFlash = Math.max(0, weapon.hitFlash - delta * 5);
     }
+
+    this.syncMountTransforms(player);
 
     if (!this.input.firing) {
       return;
@@ -750,6 +681,32 @@ export class Game {
     }
   }
 
+  private syncMountTransforms(player: Player): void {
+    const cosine = Math.cos(player.angle);
+    const sine = Math.sin(player.angle);
+    for (const mount of player.weapons) {
+      const offset = player.ship.mounts[mount.id];
+      if (!offset) {
+        mount.worldPosition.x = player.position.x;
+        mount.worldPosition.y = player.position.y;
+      } else {
+        const animatedOffset = animatedMountOffset(
+          offset,
+          WEAPONS[mount.id].movement,
+          mount.motionPhase,
+        );
+        mount.worldPosition.x =
+          player.position.x + animatedOffset.x * cosine - animatedOffset.y * sine;
+        mount.worldPosition.y =
+          player.position.y + animatedOffset.x * sine + animatedOffset.y * cosine;
+      }
+      mount.facingAngle =
+        mount.id === "drone"
+          ? this.droneTargetAngle(mount.worldPosition, player.angle)
+          : player.angle;
+    }
+  }
+
   private updateEngineTrail(player: Player, delta: number): void {
     this.engineParticleCooldown -= delta;
     const thrust = clamp(player.velocity.length / player.ship.speed, 0, 1);
@@ -761,10 +718,11 @@ export class Game {
         y: (Math.random() - 0.5) * 5,
       });
       const exhaustSpeed = 55 + thrust * 125 + Math.random() * 35;
-      const velocity = Vector.fromAngle(
-        player.angle + Math.PI + (Math.random() - 0.5) * 0.22,
-        exhaustSpeed,
-      ).add(player.velocity.clone().scale(0.12));
+      const angle = player.angle + Math.PI + (Math.random() - 0.5) * 0.22;
+      const velocity = new Vector(
+        Math.cos(angle) * exhaustSpeed + player.velocity.x * 0.12,
+        Math.sin(angle) * exhaustSpeed + player.velocity.y * 0.12,
+      );
       const life = 0.2 + Math.random() * 0.22;
       this.addParticle({
         position,
@@ -784,7 +742,7 @@ export class Game {
 
   private updateSpawning(delta: number): void {
     this.spawnCooldown -= delta;
-    let bossActive = this.enemies.some((enemy) => enemy.kind === "boss");
+    let bossActive = this.hasActiveBoss();
     const bossWave = this.wave >= 5 && this.wave % 5 === 0;
     const scheduled = this.scheduledFormations[0];
     if (scheduled && scheduled.at <= this.elapsed) {
@@ -812,7 +770,7 @@ export class Game {
       return;
     }
 
-    bossActive = this.enemies.some((enemy) => enemy.kind === "boss");
+    bossActive = this.hasActiveBoss();
     if (this.activeThreat >= threatLimit(this.wave)) {
       this.spawnCooldown = 0.4;
       return;
@@ -826,6 +784,15 @@ export class Game {
     } else {
       this.spawnEnemy(choice);
     }
+  }
+
+  private hasActiveBoss(): boolean {
+    for (const enemy of this.enemies) {
+      if (enemy.kind === "boss") {
+        return true;
+      }
+    }
+    return false;
   }
 
   private spawnFormation(id: FormationId, preferredTop: number): void {
@@ -890,6 +857,7 @@ export class Game {
   }
 
   private updateEnemies(player: Player, delta: number): void {
+    const playerRadius = this.playerCollisionRadius(player);
     for (let index = this.enemies.length - 1; index >= 0; index -= 1) {
       const enemy = this.enemies[index];
       if (!enemy) {
@@ -903,16 +871,35 @@ export class Game {
         enemy.position.y += Math.sin(enemy.age * 3.4 + enemy.phase) * 34 * delta;
       } else if (enemy.kind === "eagle") {
         const speed = enemy.velocity.length;
-        const desired = Vector.between(enemy.position, player.position).normalize().scale(speed);
-        enemy.velocity.add(desired.scale(delta * 1.15)).normalize().scale(speed);
+        const dx = player.position.x - enemy.position.x;
+        const dy = player.position.y - enemy.position.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0 && speed > 0) {
+          const blend = (speed * delta * 1.15) / dist;
+          enemy.velocity.x += dx * blend;
+          enemy.velocity.y += dy * blend;
+          const nextLength = Math.hypot(enemy.velocity.x, enemy.velocity.y);
+          if (nextLength > 0) {
+            const rescale = speed / nextLength;
+            enemy.velocity.x *= rescale;
+            enemy.velocity.y *= rescale;
+          }
+        }
       } else if (enemy.kind === "zipper") {
         enemy.velocity.scale(Math.pow(1.01, delta * 20)).limit(650);
       } else if (enemy.kind === "wall") {
         const speed = enemy.velocity.length;
-        const desired = new Vector(-1, Math.sign(player.position.y - enemy.position.y) * 0.7)
-          .normalize()
-          .scale(speed);
-        enemy.velocity.add(desired.scale(delta * 0.8)).normalize().scale(speed);
+        const desiredY = Math.sign(player.position.y - enemy.position.y) * 0.7;
+        const desiredLen = Math.hypot(-1, desiredY);
+        const blend = (speed * delta * 0.8) / desiredLen;
+        enemy.velocity.x += -1 * blend;
+        enemy.velocity.y += desiredY * blend;
+        const nextLength = Math.hypot(enemy.velocity.x, enemy.velocity.y);
+        if (nextLength > 0) {
+          const rescale = speed / nextLength;
+          enemy.velocity.x *= rescale;
+          enemy.velocity.y *= rescale;
+        }
       } else if (enemy.kind === "boss") {
         if (enemy.position.x < WORLD_WIDTH * 0.5) {
           enemy.velocity.x = ENEMIES.boss.speed;
@@ -921,7 +908,8 @@ export class Game {
         }
       }
 
-      enemy.position.add(enemy.velocity.clone().scale(delta));
+      enemy.position.x += enemy.velocity.x * delta;
+      enemy.position.y += enemy.velocity.y * delta;
       if (enemy.kind === "curve") {
         const amplitude = (this.worldHeight - 30) / 2;
         enemy.position.y =
@@ -939,16 +927,18 @@ export class Game {
       }
 
       let blockingMount: WeaponMount | undefined;
-      let blockingDistance = Number.POSITIVE_INFINITY;
+      let blockingDistanceSq = Number.POSITIVE_INFINITY;
       for (const mount of player.weapons) {
         const definition = WEAPONS[mount.id];
-        const position = this.weaponPosition(mount);
+        const position = mount.worldPosition;
         if (!this.enemyOverlapsCircle(enemy, position, definition.collisionRadius)) {
           continue;
         }
-        const distance = Vector.between(enemy.position, position).length;
-        if (distance < blockingDistance) {
-          blockingDistance = distance;
+        const dx = position.x - enemy.position.x;
+        const dy = position.y - enemy.position.y;
+        const distanceSq = dx * dx + dy * dy;
+        if (distanceSq < blockingDistanceSq) {
+          blockingDistanceSq = distanceSq;
           blockingMount = mount;
         }
       }
@@ -974,9 +964,7 @@ export class Game {
           this.destroyEnemy(index, enemy);
           continue;
         }
-      } else if (
-        this.enemyOverlapsCircle(enemy, player.position, this.playerCollisionRadius(player))
-      ) {
+      } else if (this.enemyOverlapsCircle(enemy, player.position, playerRadius)) {
         this.damagePlayer(enemy.contactDamage);
         enemy.health -= 65;
         enemy.velocity.x += 180;
@@ -998,31 +986,46 @@ export class Game {
   }
 
   private get activeThreat(): number {
-    return this.enemies.reduce((total, enemy) => total + enemyThreat(enemy.kind), 0);
+    let total = 0;
+    for (const enemy of this.enemies) {
+      total += enemyThreat(enemy.kind);
+    }
+    return total;
   }
 
   private openSpawnY(radius: number): number {
     const minimum = radius + 18;
     const maximum = this.worldHeight - radius - 18;
-    const occupied = this.enemies
-      .filter((enemy) => enemy.position.x > WORLD_WIDTH * 0.55)
-      .map((enemy) => enemy.position.y);
+    const occupied = this.occupiedLaneBuffer;
+    occupied.length = 0;
+    const thresholdX = WORLD_WIDTH * 0.55;
+    for (const enemy of this.enemies) {
+      if (enemy.position.x > thresholdX) {
+        occupied.push(enemy.position.y);
+      }
+    }
     return chooseOpenLaneY(minimum, maximum, occupied, Math.random);
   }
 
   private enemyFire(enemy: Enemy, player: Player): void {
     enemy.shootCooldown += 0.18 + Math.random() * 0.22;
-    const direction = Vector.between(enemy.position, player.position).normalize();
+    const angle = Math.atan2(
+      player.position.y - enemy.position.y,
+      player.position.x - enemy.position.x,
+    );
+    const cosine = Math.cos(angle);
+    const sine = Math.sin(angle);
+    const offset = enemy.radius * 0.8;
     this.projectiles.push({
-      position: enemy.position.clone().add(Vector.fromAngle(direction.angle, enemy.radius * 0.8)),
-      velocity: Vector.fromAngle(direction.angle, 390),
+      position: new Vector(enemy.position.x + cosine * offset, enemy.position.y + sine * offset),
+      velocity: new Vector(cosine * 390, sine * 390),
       radius: 5,
       damage: 13,
       life: 5,
       color: "#ffbf66",
       friendly: false,
       pierce: 0,
-      hitEnemies: new Set(),
+      hitEnemies: null,
       turnTarget: null,
       beamLength: 0,
       penetration: null,
@@ -1031,6 +1034,11 @@ export class Game {
   }
 
   private updateProjectiles(player: Player, delta: number): void {
+    const playerRadius = this.playerCollisionRadius(player);
+    const prevPoint = this.prevPoint;
+    const nextPoint = this.nextPoint;
+    const collisionBuffer = this.collisionBuffer;
+
     for (
       let projectileIndex = this.projectiles.length - 1;
       projectileIndex >= 0;
@@ -1042,97 +1050,198 @@ export class Game {
       }
 
       if (projectile.turnTarget !== null) {
-        const difference = Math.atan2(
-          Math.sin(projectile.turnTarget - projectile.velocity.angle),
-          Math.cos(projectile.turnTarget - projectile.velocity.angle),
-        );
-        const nextAngle = projectile.velocity.angle + difference * Math.min(1, delta * 2.8);
-        projectile.velocity = Vector.fromAngle(nextAngle, projectile.velocity.length);
+        const currentAngle = Math.atan2(projectile.velocity.y, projectile.velocity.x);
+        const speed = Math.hypot(projectile.velocity.x, projectile.velocity.y);
+        const angleDelta = projectile.turnTarget - currentAngle;
+        const difference = Math.atan2(Math.sin(angleDelta), Math.cos(angleDelta));
+        const nextAngle = currentAngle + difference * Math.min(1, delta * 2.8);
+        projectile.velocity.x = Math.cos(nextAngle) * speed;
+        projectile.velocity.y = Math.sin(nextAngle) * speed;
       }
-      const previousPosition = projectile.position.clone();
-      projectile.position.add(projectile.velocity.clone().scale(delta));
-      const nextPosition = projectile.position.clone();
+
+      const prevX = projectile.position.x;
+      const prevY = projectile.position.y;
+      const nextX = prevX + projectile.velocity.x * delta;
+      const nextY = prevY + projectile.velocity.y * delta;
+      prevPoint.x = prevX;
+      prevPoint.y = prevY;
+      nextPoint.x = nextX;
+      nextPoint.y = nextY;
+      projectile.position.x = nextX;
+      projectile.position.y = nextY;
       projectile.life -= delta;
+
       let removeProjectile =
         projectile.life <= 0 ||
-        projectile.position.x < -50 ||
-        projectile.position.x > WORLD_WIDTH + 50 ||
-        projectile.position.y < -50 ||
-        projectile.position.y > this.worldHeight + 50;
+        nextX < -50 ||
+        nextX > WORLD_WIDTH + 50 ||
+        nextY < -50 ||
+        nextY > this.worldHeight + 50;
 
       if (projectile.friendly) {
-        const collisions = this.enemies
-          .filter((enemy) => !projectile.hitEnemies.has(enemy.id))
-          .map((enemy) => ({
-            enemy,
-            impact: this.enemyProjectileImpact(
-              enemy,
-              previousPosition,
-              nextPosition,
-              projectile.radius,
-            ),
-          }))
-          .filter(
-            (collision): collision is { enemy: Enemy; impact: SegmentHit } =>
-              collision.impact !== null,
-          )
-          .sort((left, right) => left.impact.fraction - right.impact.fraction);
+        const radius = projectile.radius;
+        const segMinX = (prevX < nextX ? prevX : nextX) - radius;
+        const segMaxX = (prevX > nextX ? prevX : nextX) + radius;
+        const segMinY = (prevY < nextY ? prevY : nextY) - radius;
+        const segMaxY = (prevY > nextY ? prevY : nextY) + radius;
+        const hitEnemies = projectile.hitEnemies;
+        const singleTarget = projectile.pierce <= 0 && projectile.penetration === null;
 
-        for (const collision of collisions) {
-          const { enemy, impact } = collision;
-          const enemyIndex = this.enemies.indexOf(enemy);
-          if (enemyIndex < 0) {
-            continue;
+        if (singleTarget) {
+          let closestEnemy: Enemy | null = null;
+          let closestEnemyIndex = -1;
+          let closestImpact: SegmentHit | null = null;
+
+          for (let enemyIndex = 0; enemyIndex < this.enemies.length; enemyIndex += 1) {
+            const enemy = this.enemies[enemyIndex];
+            if (!enemy || (hitEnemies !== null && hitEnemies.has(enemy.id))) {
+              continue;
+            }
+            const collision = ENEMIES[enemy.kind].collision;
+            if (collision.type === "box") {
+              if (
+                enemy.position.x + collision.halfWidth < segMinX ||
+                enemy.position.x - collision.halfWidth > segMaxX ||
+                enemy.position.y + collision.halfHeight < segMinY ||
+                enemy.position.y - collision.halfHeight > segMaxY
+              ) {
+                continue;
+              }
+            } else {
+              if (
+                enemy.position.x + collision.radius < segMinX ||
+                enemy.position.x - collision.radius > segMaxX ||
+                enemy.position.y + collision.radius < segMinY ||
+                enemy.position.y - collision.radius > segMaxY
+              ) {
+                continue;
+              }
+            }
+            const impact = this.enemyProjectileImpact(enemy, prevPoint, nextPoint, radius);
+            if (impact !== null && (closestImpact === null || impact.fraction < closestImpact.fraction)) {
+              closestEnemy = enemy;
+              closestEnemyIndex = enemyIndex;
+              closestImpact = impact;
+            }
           }
-          projectile.hitEnemies.add(enemy.id);
-          const laserImpact =
-            projectile.penetration === null
-              ? null
-              : resolveLaserImpact(projectile.penetration, ENEMIES[enemy.kind].resistance);
-          enemy.health -= laserImpact?.reflects ? projectile.damage / 3 : projectile.damage;
-          enemy.hitFlash = 1;
-          projectile.position.x =
-            previousPosition.x + (nextPosition.x - previousPosition.x) * impact.fraction;
-          projectile.position.y =
-            previousPosition.y + (nextPosition.y - previousPosition.y) * impact.fraction;
-          this.createImpact(
-            projectile.position,
-            projectile.color,
-            impact.normal,
-            laserImpact?.reflects ? 8 : 4,
-          );
-          if (enemy.health <= 0) {
-            this.destroyEnemy(enemyIndex, enemy, projectile.velocity);
+
+          if (closestEnemy && closestImpact) {
+            closestEnemy.health -= projectile.damage;
+            closestEnemy.hitFlash = 1;
+            projectile.position.x = prevX + (nextX - prevX) * closestImpact.fraction;
+            projectile.position.y = prevY + (nextY - prevY) * closestImpact.fraction;
+            this.createImpact(projectile.position, projectile.color, closestImpact.normal, 4);
+            if (closestEnemy.health <= 0) {
+              this.destroyEnemy(closestEnemyIndex, closestEnemy, projectile.velocity);
+            }
+            if (projectile.blastRadius > 0) {
+              this.detonateFlak(projectile, closestEnemy.id);
+            }
+            removeProjectile = true;
           }
-          if (laserImpact?.reflects) {
-            projectile.penetration = laserImpact.remainingPenetration;
-            projectile.friendly = false;
-            projectile.velocity = reflectVector(projectile.velocity, impact.normal);
-            projectile.position.add(projectile.velocity.clone().normalize().scale(1.5));
-            projectile.turnTarget = null;
-            break;
+        } else {
+          collisionBuffer.length = 0;
+          for (let enemyIndex = 0; enemyIndex < this.enemies.length; enemyIndex += 1) {
+            const enemy = this.enemies[enemyIndex];
+            if (!enemy || (hitEnemies !== null && hitEnemies.has(enemy.id))) {
+              continue;
+            }
+            const collision = ENEMIES[enemy.kind].collision;
+            if (collision.type === "box") {
+              if (
+                enemy.position.x + collision.halfWidth < segMinX ||
+                enemy.position.x - collision.halfWidth > segMaxX ||
+                enemy.position.y + collision.halfHeight < segMinY ||
+                enemy.position.y - collision.halfHeight > segMaxY
+              ) {
+                continue;
+              }
+            } else {
+              if (
+                enemy.position.x + collision.radius < segMinX ||
+                enemy.position.x - collision.radius > segMaxX ||
+                enemy.position.y + collision.radius < segMinY ||
+                enemy.position.y - collision.radius > segMaxY
+              ) {
+                continue;
+              }
+            }
+            const impact = this.enemyProjectileImpact(enemy, prevPoint, nextPoint, radius);
+            if (impact !== null) {
+              collisionBuffer.push({ enemy, impact });
+            }
           }
-          if (laserImpact) {
-            projectile.penetration = laserImpact.remainingPenetration;
-            if (projectile.penetration < 1) {
+          if (collisionBuffer.length > 1) {
+            collisionBuffer.sort((left, right) => left.impact.fraction - right.impact.fraction);
+          }
+
+          for (let hitIndex = 0; hitIndex < collisionBuffer.length; hitIndex += 1) {
+            const collision = collisionBuffer[hitIndex];
+            if (!collision) {
+              continue;
+            }
+            const { enemy, impact } = collision;
+            const enemyIndex = this.enemies.indexOf(enemy);
+            if (enemyIndex < 0) {
+              continue;
+            }
+            if (projectile.hitEnemies === null) {
+              projectile.hitEnemies = new Set([enemy.id]);
+            } else {
+              projectile.hitEnemies.add(enemy.id);
+            }
+            const laserImpact =
+              projectile.penetration === null
+                ? null
+                : resolveLaserImpact(projectile.penetration, ENEMIES[enemy.kind].resistance);
+            enemy.health -= laserImpact?.reflects ? projectile.damage / 3 : projectile.damage;
+            enemy.hitFlash = 1;
+            projectile.position.x = prevX + (nextX - prevX) * impact.fraction;
+            projectile.position.y = prevY + (nextY - prevY) * impact.fraction;
+            this.createImpact(
+              projectile.position,
+              projectile.color,
+              impact.normal,
+              laserImpact?.reflects ? 8 : 4,
+            );
+            if (enemy.health <= 0) {
+              this.destroyEnemy(enemyIndex, enemy, projectile.velocity);
+            }
+            if (laserImpact?.reflects) {
+              projectile.penetration = laserImpact.remainingPenetration;
+              projectile.friendly = false;
+              projectile.velocity = reflectVector(projectile.velocity, impact.normal);
+              const speed = projectile.velocity.length;
+              if (speed > 0) {
+                projectile.position.x += (projectile.velocity.x / speed) * 1.5;
+                projectile.position.y += (projectile.velocity.y / speed) * 1.5;
+              }
+              projectile.turnTarget = null;
+              break;
+            }
+            if (laserImpact) {
+              projectile.penetration = laserImpact.remainingPenetration;
+              if (projectile.penetration < 1) {
+                removeProjectile = true;
+                break;
+              }
+              continue;
+            }
+            if (projectile.blastRadius > 0) {
+              this.detonateFlak(projectile, enemy.id);
               removeProjectile = true;
               break;
             }
-            continue;
+            if (projectile.pierce <= 0) {
+              removeProjectile = true;
+              break;
+            }
+            projectile.pierce -= 1;
           }
-          if (projectile.blastRadius > 0) {
-            this.detonateFlak(projectile, enemy.id);
-            removeProjectile = true;
-            break;
+          if (!removeProjectile && projectile.friendly) {
+            projectile.position.x = nextX;
+            projectile.position.y = nextY;
           }
-          if (projectile.pierce <= 0) {
-            removeProjectile = true;
-            break;
-          }
-          projectile.pierce -= 1;
-        }
-        if (!removeProjectile && projectile.friendly) {
-          projectile.position = nextPosition;
         }
       } else {
         let blockingMount: WeaponMount | null = null;
@@ -1140,9 +1249,9 @@ export class Game {
         for (const mount of player.weapons) {
           const definition = WEAPONS[mount.id];
           const fraction = segmentCircleHitFraction(
-            previousPosition,
-            nextPosition,
-            this.weaponPosition(mount),
+            prevPoint,
+            nextPoint,
+            mount.worldPosition,
             projectile.radius + definition.collisionRadius,
           );
           if (fraction !== null && fraction < closestFraction) {
@@ -1151,18 +1260,16 @@ export class Game {
           }
         }
         const hullFraction = segmentCircleHitFraction(
-          previousPosition,
-          nextPosition,
+          prevPoint,
+          nextPoint,
           player.position,
-          projectile.radius + this.playerCollisionRadius(player),
+          projectile.radius + playerRadius,
         );
         const hitHull = hullFraction !== null && hullFraction < closestFraction;
         const impactFraction = hitHull ? hullFraction : closestFraction;
         if (impactFraction !== null && Number.isFinite(impactFraction)) {
-          projectile.position.x =
-            previousPosition.x + (nextPosition.x - previousPosition.x) * impactFraction;
-          projectile.position.y =
-            previousPosition.y + (nextPosition.y - previousPosition.y) * impactFraction;
+          projectile.position.x = prevX + (nextX - prevX) * impactFraction;
+          projectile.position.y = prevY + (nextY - prevY) * impactFraction;
         }
 
         if (hitHull) {
@@ -1187,7 +1294,7 @@ export class Game {
       }
 
       if (removeProjectile) {
-        this.projectiles.splice(projectileIndex, 1);
+        swapRemove(this.projectiles, projectileIndex);
       }
       if (this.state !== "playing") {
         break;
@@ -1202,7 +1309,7 @@ export class Game {
         continue;
       }
       if (!advanceEffectParticle(particle, delta)) {
-        this.particles.splice(index, 1);
+        swapRemove(this.particles, index);
       }
     }
   }
@@ -1214,7 +1321,7 @@ export class Game {
         continue;
       }
       if (!advanceWireFragment(fragment, delta)) {
-        this.wireFragments.splice(index, 1);
+        swapRemove(this.wireFragments, index);
       }
     }
   }
@@ -1223,9 +1330,7 @@ export class Game {
     const definition = WEAPONS[mount.id];
     const cooldown = weaponCooldown(definition, mount.level);
     const damage = weaponDamage(definition, mount.level);
-    const mountPosition = this.weaponPosition(mount);
-    const mountFacingAngle =
-      mount.id === "drone" ? this.droneTargetAngle(mountPosition, playerAngle) : playerAngle;
+    const mountFacingAngle = mount.facingAngle;
     const origin = this.weaponMuzzlePosition(mount);
     const fire = (
       angle: number,
@@ -1253,10 +1358,8 @@ export class Game {
         blastRadius,
         life,
       );
-      const muzzleAngle = Math.atan2(
-        Math.sin(angle - mountFacingAngle),
-        Math.cos(angle - mountFacingAngle),
-      );
+      const angleDiff = angle - mountFacingAngle;
+      const muzzleAngle = Math.atan2(Math.sin(angleDiff), Math.cos(angleDiff));
       mount.feedback = triggerWeaponFeedback(mount.feedback, muzzleAngle);
       this.createMuzzleEffect(
         origin,
@@ -1301,7 +1404,7 @@ export class Game {
         const barrelCount = 5 + mount.level * 2;
         const barrel = Math.floor(mount.phase) % barrelCount;
         const arc = barrelCount === 1 ? 0 : barrel / (barrelCount - 1) - 0.5;
-        fire(playerAngle + arc * (140 * Math.PI) / 180, 0, 3.5, 0, playerAngle);
+        fire(playerAngle + arc * SPRAY_ARC_RADIANS, 0, 3.5, 0, playerAngle);
         mount.phase += 1;
         mount.cooldown += cooldown;
         break;
@@ -1377,19 +1480,22 @@ export class Game {
     if (!player) {
       return;
     }
-    const start = origin ? new Vector(origin.x, origin.y) : player.position.clone();
-    const forward = Vector.fromAngle(angle, origin ? 4 : 26);
-    const perpendicular = Vector.fromAngle(angle + Math.PI / 2, perpendicularOffset);
+    const base = origin ?? player.position;
+    const cosine = Math.cos(angle);
+    const sine = Math.sin(angle);
+    const forward = origin ? 4 : 26;
+    const x = base.x + cosine * forward - sine * perpendicularOffset;
+    const y = base.y + sine * forward + cosine * perpendicularOffset;
     this.projectiles.push({
-      position: start.add(forward).add(perpendicular),
-      velocity: Vector.fromAngle(angle, speed),
+      position: new Vector(x, y),
+      velocity: new Vector(cosine * speed, sine * speed),
       radius,
       damage,
       life,
       color,
       friendly: true,
       pierce,
-      hitEnemies: new Set(),
+      hitEnemies: pierce > 0 || penetration !== null ? new Set() : null,
       turnTarget,
       beamLength,
       penetration,
@@ -1399,16 +1505,20 @@ export class Game {
 
   private detonateFlak(projectile: Projectile, primaryEnemyId: number): void {
     this.createBurst(projectile.position, projectile.color, 18);
+    const blastRadius = projectile.blastRadius;
     for (let index = this.enemies.length - 1; index >= 0; index -= 1) {
       const enemy = this.enemies[index];
       if (!enemy || enemy.id === primaryEnemyId) {
         continue;
       }
-      const surfaceDistance = Math.max(
-        0,
-        Vector.between(projectile.position, enemy.position).length - enemy.radius,
-      );
-      const damage = flakSplashDamage(projectile.damage, projectile.blastRadius, surfaceDistance);
+      const dx = enemy.position.x - projectile.position.x;
+      const dy = enemy.position.y - projectile.position.y;
+      const maxRange = blastRadius + enemy.radius;
+      if (dx * dx + dy * dy >= maxRange * maxRange) {
+        continue;
+      }
+      const surfaceDistance = Math.max(0, Math.hypot(dx, dy) - enemy.radius);
+      const damage = flakSplashDamage(projectile.damage, blastRadius, surfaceDistance);
       if (damage <= 0) {
         continue;
       }
@@ -1424,35 +1534,18 @@ export class Game {
     }
   }
 
-  private weaponPosition(mount: WeaponMount): Vector {
-    const player = this.player;
-    if (!player) {
-      return new Vector();
-    }
-    const offset = player.ship.mounts[mount.id];
-    if (!offset) {
-      return player.position.clone();
-    }
-    const animatedOffset = animatedMountOffset(
-      offset,
-      WEAPONS[mount.id].movement,
-      mount.motionPhase,
-    );
-    return this.playerOffsetPosition(player, animatedOffset);
-  }
-
   private weaponMuzzlePosition(mount: WeaponMount): Vector {
-    const player = this.player;
-    if (!player) {
-      return new Vector();
-    }
     const definition = WEAPONS[mount.id];
-    const position = this.weaponPosition(mount);
-    const angle =
-      mount.id === "drone" ? this.droneTargetAngle(position, player.angle) : player.angle;
-    return position
-      .add(Vector.fromAngle(angle, definition.muzzleOffset.x))
-      .add(Vector.fromAngle(angle + Math.PI / 2, definition.muzzleOffset.y));
+    const cosine = Math.cos(mount.facingAngle);
+    const sine = Math.sin(mount.facingAngle);
+    return new Vector(
+      mount.worldPosition.x +
+        definition.muzzleOffset.x * cosine -
+        definition.muzzleOffset.y * sine,
+      mount.worldPosition.y +
+        definition.muzzleOffset.x * sine +
+        definition.muzzleOffset.y * cosine,
+    );
   }
 
   private playerOffsetPosition(player: Player, offset: Point): Vector {
@@ -1460,19 +1553,21 @@ export class Game {
   }
 
   private droneTargetAngle(origin: Point, fallbackAngle: number): number {
-    let closestDistance = 720;
+    let closestDistanceSq = 720 * 720;
     let targetAngle = fallbackAngle;
     for (const enemy of this.enemies) {
-      const direction = Vector.between(origin, enemy.position);
-      const angleDifference = Math.abs(
-        Math.atan2(
-          Math.sin(direction.angle - fallbackAngle),
-          Math.cos(direction.angle - fallbackAngle),
-        ),
-      );
-      if (direction.length < closestDistance && angleDifference < 1.2) {
-        closestDistance = direction.length;
-        targetAngle = direction.angle;
+      const dx = enemy.position.x - origin.x;
+      const dy = enemy.position.y - origin.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq >= closestDistanceSq) {
+        continue;
+      }
+      const candidateAngle = Math.atan2(dy, dx);
+      const angleDiff = candidateAngle - fallbackAngle;
+      const angleDifference = Math.abs(Math.atan2(Math.sin(angleDiff), Math.cos(angleDiff)));
+      if (angleDifference < 1.2) {
+        closestDistanceSq = distSq;
+        targetAngle = candidateAngle;
       }
     }
     return targetAngle;
@@ -1484,15 +1579,19 @@ export class Game {
     let maximumX = Number.NEGATIVE_INFINITY;
     let minimumY = Number.POSITIVE_INFINITY;
     let maximumY = Number.NEGATIVE_INFINITY;
-    const includePoint = (point: Point, radius = 0): void => {
-      minimumX = Math.min(minimumX, point.x - radius);
-      maximumX = Math.max(maximumX, point.x + radius);
-      minimumY = Math.min(minimumY, point.y - radius);
-      maximumY = Math.max(maximumY, point.y + radius);
+    const cosine = Math.cos(player.angle);
+    const sine = Math.sin(player.angle);
+    const includeRotated = (x: number, y: number): void => {
+      const rx = x * cosine - y * sine;
+      const ry = x * sine + y * cosine;
+      if (rx < minimumX) minimumX = rx;
+      if (rx > maximumX) maximumX = rx;
+      if (ry < minimumY) minimumY = ry;
+      if (ry > maximumY) maximumY = ry;
     };
 
     for (const point of player.ship.shape) {
-      includePoint(transformLocalPoint({ x: 0, y: 0 }, player.angle, point));
+      includeRotated(point.x, point.y);
     }
     for (const mount of player.weapons) {
       const offset = player.ship.mounts[mount.id];
@@ -1503,14 +1602,10 @@ export class Game {
           definition.movement,
           definition.collisionRadius,
         );
-        for (const corner of [
-          bounds.minimum,
-          { x: bounds.minimum.x, y: bounds.maximum.y },
-          bounds.maximum,
-          { x: bounds.maximum.x, y: bounds.minimum.y },
-        ]) {
-          includePoint(transformLocalPoint({ x: 0, y: 0 }, player.angle, corner));
-        }
+        includeRotated(bounds.minimum.x, bounds.minimum.y);
+        includeRotated(bounds.minimum.x, bounds.maximum.y);
+        includeRotated(bounds.maximum.x, bounds.maximum.y);
+        includeRotated(bounds.maximum.x, bounds.minimum.y);
       }
     }
 
@@ -1592,12 +1687,9 @@ export class Game {
     const impulse = player.velocity.clone();
     for (const mount of player.weapons) {
       const definition = WEAPONS[mount.id];
-      const position = this.weaponPosition(mount);
-      const angle =
-        mount.id === "drone" ? this.droneTargetAngle(position, player.angle) : player.angle;
       this.explodeWireframe(
-        position,
-        angle,
+        mount.worldPosition,
+        mount.facingAngle,
         definition.shape,
         definition.details,
         definition.color,
@@ -1607,7 +1699,7 @@ export class Game {
         1.55,
         1.7,
       );
-      this.createBurst(position, definition.color, 7);
+      this.createBurst(mount.worldPosition, definition.color, 7);
     }
     this.explodeWireframe(
       player.position,
@@ -1633,21 +1725,19 @@ export class Game {
     if (!player) {
       return;
     }
-    const position = this.weaponPosition(mount);
+    const position = mount.worldPosition;
     const definition = WEAPONS[mount.id];
     mount.health = Math.max(0, mount.health - damage);
     mount.hitFlash = 1;
     this.createBurst(position, definition.color, 5);
     if (mount.health <= 0) {
-      const angle =
-        mount.id === "drone" ? this.droneTargetAngle(position, player.angle) : player.angle;
       const index = player.weapons.indexOf(mount);
       if (index >= 0) {
         player.weapons.splice(index, 1);
       }
       this.explodeWireframe(
         position,
-        angle,
+        mount.facingAngle,
         definition.shape,
         definition.details,
         definition.color,
@@ -1695,19 +1785,16 @@ export class Game {
         collision.halfHeight + projectileRadius,
       );
     }
-    return segmentCircleHit(
-      start,
-      end,
-      enemy.position,
-      projectileRadius + collision.radius,
-    );
+    return segmentCircleHit(start, end, enemy.position, projectileRadius + collision.radius);
   }
 
   private addParticle(particle: EffectParticle): void {
-    if (this.particles.length >= MAX_PARTICLES) {
-      this.particles.splice(0, this.particles.length - MAX_PARTICLES + 1);
+    if (this.particles.length < MAX_PARTICLES) {
+      this.particles.push(particle);
+      return;
     }
-    this.particles.push(particle);
+    this.particles[this.particleCursor] = particle;
+    this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
   }
 
   private explodeWireframe(
@@ -1734,11 +1821,14 @@ export class Game {
       lifetime,
       lineWidth,
     });
-    const overflow = this.wireFragments.length + fragments.length - MAX_WIRE_FRAGMENTS;
-    if (overflow > 0) {
-      this.wireFragments.splice(0, overflow);
+    for (const fragment of fragments) {
+      if (this.wireFragments.length < MAX_WIRE_FRAGMENTS) {
+        this.wireFragments.push(fragment);
+      } else {
+        this.wireFragments[this.wireFragmentCursor] = fragment;
+        this.wireFragmentCursor = (this.wireFragmentCursor + 1) % MAX_WIRE_FRAGMENTS;
+      }
     }
-    this.wireFragments.push(...fragments);
   }
 
   private createBurst(position: Point, color: string, count: number): void {
@@ -1850,598 +1940,36 @@ export class Game {
   }
 
   private render(time: number): void {
-    const context = this.context;
-    const scale = this.canvas.width / WORLD_WIDTH;
-    context.setTransform(scale, 0, 0, scale, 0, 0);
-    context.clearRect(0, 0, WORLD_WIDTH, this.worldHeight);
-    this.renderBackground(time);
-    this.renderParticles(["smoke", "glow"]);
-
-    for (const projectile of this.projectiles) {
-      context.shadowColor = projectile.color;
-      context.shadowBlur = projectile.friendly ? 12 : 8;
-      if (projectile.beamLength > 0) {
-        const trail = projectile.velocity.clone().normalize().scale(projectile.beamLength);
-        context.beginPath();
-        context.moveTo(projectile.position.x, projectile.position.y);
-        context.lineTo(projectile.position.x - trail.x, projectile.position.y - trail.y);
-        context.strokeStyle = projectile.color;
-        context.lineWidth = projectile.radius;
-        context.stroke();
+    if (this.player) {
+      if (this.state === "paused") {
+        this.syncMountTransforms(this.player);
       } else {
-        context.beginPath();
-        context.arc(projectile.position.x, projectile.position.y, projectile.radius, 0, Math.PI * 2);
-        context.fillStyle = projectile.color;
-        context.fill();
-      }
-    }
-    context.shadowBlur = 0;
-
-    for (const enemy of this.enemies) {
-      this.renderEnemy(enemy);
-    }
-    if (this.player && (this.state === "playing" || this.state === "paused")) {
-      this.renderPlayer(this.player);
-    }
-    this.renderWireFragments();
-    this.renderParticles(["spark", "ring"]);
-
-    if (this.screenFlash > 0) {
-      context.fillStyle = `rgba(255, 55, 88, ${this.screenFlash * 0.17})`;
-      context.fillRect(0, 0, WORLD_WIDTH, this.worldHeight);
-    }
-  }
-
-  private renderBackground(time: number): void {
-    const context = this.context;
-    const backgroundTime = this.player ? this.elapsed : time;
-    const playerParallaxY = this.player
-      ? this.player.position.y - this.worldHeight / 2
-      : 0;
-    const gradient = context.createLinearGradient(0, 0, WORLD_WIDTH, this.worldHeight);
-    gradient.addColorStop(0, "#050d1b");
-    gradient.addColorStop(0.55, "#030914");
-    gradient.addColorStop(1, "#090713");
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, WORLD_WIDTH, this.worldHeight);
-
-    for (const nebula of this.nebulas) {
-      const centerX = wrappedParallaxX(
-        nebula.x,
-        backgroundTime,
-        2 + nebula.depth * 9,
-        WORLD_WIDTH,
-        nebula.radius,
-      );
-      const centerY =
-        nebula.yRatio * this.worldHeight - playerParallaxY * nebula.depth * 0.08;
-      const span = WORLD_WIDTH + nebula.radius * 2;
-      for (const copyX of [centerX - span, centerX, centerX + span]) {
-        if (copyX + nebula.radius < 0 || copyX - nebula.radius > WORLD_WIDTH) {
-          continue;
-        }
-        const haze = context.createRadialGradient(
-          copyX,
-          centerY,
-          0,
-          copyX,
-          centerY,
-          nebula.radius,
-        );
-        haze.addColorStop(0, `rgba(${nebula.color}, ${0.08 + nebula.depth * 0.08})`);
-        haze.addColorStop(0.45, `rgba(${nebula.color}, 0.035)`);
-        haze.addColorStop(1, `rgba(${nebula.color}, 0)`);
-        context.fillStyle = haze;
-        context.fillRect(
-          copyX - nebula.radius,
-          centerY - nebula.radius,
-          nebula.radius * 2,
-          nebula.radius * 2,
-        );
-      }
-    }
-
-    this.renderStarLayer(backgroundTime, playerParallaxY, 0, 0.55);
-    this.renderBackdropDebris(playerParallaxY);
-
-    const moonX = wrappedParallaxX(980, backgroundTime, 3.2, WORLD_WIDTH, 190);
-    context.save();
-    context.strokeStyle = "rgba(133, 117, 188, 0.075)";
-    context.lineWidth = 2;
-    context.beginPath();
-    context.arc(moonX, this.worldHeight * 0.2, 145, Math.PI * 0.72, Math.PI * 1.64);
-    context.stroke();
-    context.strokeStyle = "rgba(73, 128, 158, 0.045)";
-    context.lineWidth = 8;
-    context.beginPath();
-    context.arc(moonX + 8, this.worldHeight * 0.2, 128, Math.PI * 0.72, Math.PI * 1.64);
-    context.stroke();
-    context.restore();
-
-    context.strokeStyle = "rgba(61, 227, 255, 0.055)";
-    context.lineWidth = 1;
-    const drift = this.player ? this.elapsed * 38 : time * 8;
-    const gridOffset = drift % 80;
-    context.beginPath();
-    for (let x = -gridOffset; x < WORLD_WIDTH; x += 80) {
-      context.moveTo(x, 0);
-      context.lineTo(x, this.worldHeight);
-    }
-    for (let y = 40; y < this.worldHeight; y += 80) {
-      context.moveTo(0, y);
-      context.lineTo(WORLD_WIDTH, y);
-    }
-    context.stroke();
-
-    this.renderStarLayer(backgroundTime, playerParallaxY, 0.55, 1.01);
-    context.globalAlpha = 1;
-  }
-
-  private renderStarLayer(
-    time: number,
-    playerParallaxY: number,
-    minimumDepth: number,
-    maximumDepth: number,
-  ): void {
-    const context = this.context;
-    for (const star of this.stars) {
-      if (star.depth < minimumDepth || star.depth >= maximumDepth) {
-        continue;
-      }
-      const twinkle = 0.78 + Math.sin(time * (0.7 + star.depth) + star.twinkle) * 0.22;
-      context.globalAlpha = (0.16 + star.depth * 0.68) * twinkle;
-      context.fillStyle = star.depth > 0.75 ? "#9aefff" : "#b9c9da";
-      const y = star.y - playerParallaxY * star.depth * 0.025;
-      const streak =
-        this.state === "playing" || this.state === "destroyed"
-          ? 0.5 + star.depth * 3.5
-          : star.size;
-      context.fillRect(star.x - streak, y, streak + star.size, star.size);
-    }
-    context.globalAlpha = 1;
-  }
-
-  private renderBackdropDebris(playerParallaxY: number): void {
-    const context = this.context;
-    for (const debris of this.backdropDebris) {
-      context.save();
-      context.translate(
-        debris.x,
-        debris.y - playerParallaxY * debris.depth * 0.045,
-      );
-      context.rotate(debris.rotation);
-      context.globalAlpha = 0.025 + debris.depth * 0.065;
-      context.strokeStyle = "#8191b8";
-      context.lineWidth = 1;
-      context.beginPath();
-      for (let point = 0; point < debris.sides; point += 1) {
-        const angle = (point / debris.sides) * Math.PI * 2;
-        const radius = debris.size * (0.72 + Math.sin(point * 2.37 + debris.sides) * 0.18);
-        const x = Math.cos(angle) * radius;
-        const y = Math.sin(angle) * radius;
-        if (point === 0) {
-          context.moveTo(x, y);
-        } else {
-          context.lineTo(x, y);
+        for (const mount of this.player.weapons) {
+          if (mount.id === "drone") {
+            mount.facingAngle = this.droneTargetAngle(
+              mount.worldPosition,
+              this.player.angle,
+            );
+          }
         }
       }
-      context.closePath();
-      context.stroke();
-      context.beginPath();
-      context.moveTo(-debris.size * 0.35, 0);
-      context.lineTo(debris.size * 0.45, 0);
-      context.stroke();
-      context.restore();
     }
-  }
-
-  private renderParticles(kinds: readonly ParticleKind[]): void {
-    const context = this.context;
-    for (const particle of this.particles) {
-      if (!kinds.includes(particle.kind)) {
-        continue;
-      }
-      const opacity = effectOpacity(particle);
-      if (opacity <= 0) {
-        continue;
-      }
-      context.save();
-      context.translate(particle.position.x, particle.position.y);
-      context.rotate(particle.rotation);
-      context.globalAlpha = opacity;
-      context.fillStyle = particle.color;
-      context.strokeStyle = particle.color;
-      if (particle.kind === "spark") {
-        const streak = Math.min(18, 3 + particle.velocity.length * 0.035);
-        context.shadowColor = particle.color;
-        context.shadowBlur = 5;
-        context.lineWidth = Math.max(1, particle.size);
-        context.beginPath();
-        context.moveTo(-streak, 0);
-        context.lineTo(particle.size, 0);
-        context.stroke();
-      } else if (particle.kind === "ring") {
-        context.lineWidth = Math.max(1, 3 * opacity);
-        context.beginPath();
-        context.arc(0, 0, particle.size, 0, Math.PI * 2);
-        context.stroke();
-      } else {
-        context.shadowColor = particle.color;
-        context.shadowBlur = particle.kind === "glow" ? particle.size * 1.2 : 0;
-        context.beginPath();
-        context.arc(0, 0, particle.size, 0, Math.PI * 2);
-        context.fill();
-      }
-      context.restore();
-    }
-    context.globalAlpha = 1;
-    context.shadowBlur = 0;
-  }
-
-  private renderWireFragments(): void {
-    const context = this.context;
-    for (const fragment of this.wireFragments) {
-      const opacity = wireFragmentOpacity(fragment);
-      if (opacity <= 0) {
-        continue;
-      }
-      context.save();
-      context.translate(fragment.position.x, fragment.position.y);
-      context.rotate(fragment.rotation);
-      context.globalAlpha = opacity;
-      context.strokeStyle = fragment.color;
-      context.shadowColor = fragment.color;
-      context.shadowBlur = 4 + opacity * 7;
-      context.lineWidth = fragment.lineWidth;
-      context.beginPath();
-      context.moveTo(fragment.start.x, fragment.start.y);
-      context.lineTo(fragment.end.x, fragment.end.y);
-      context.stroke();
-      context.restore();
-    }
-    context.globalAlpha = 1;
-    context.shadowBlur = 0;
-  }
-
-  private renderPlayer(player: Player): void {
-    const context = this.context;
-    const animationTime = this.elapsed;
-    const blinking = player.invulnerable > 0 && Math.floor(animationTime * 14) % 2 === 0;
-    context.save();
-    context.translate(player.position.x, player.position.y);
-    context.rotate(player.angle);
-    context.globalAlpha = blinking ? 0.42 : 1;
-    context.strokeStyle = "#3de3ff";
-    context.fillStyle = "rgba(61, 227, 255, 0.08)";
-    context.shadowColor = "#3de3ff";
-    context.shadowBlur = 15;
-    context.lineWidth = 2;
-    this.tracePolygon(player.ship.shape);
-    context.fill();
-    context.stroke();
-    this.traceSegments(player.ship.details);
-
-    const flameFlicker = 0.5 + 0.5 * Math.sin(animationTime * 48 + player.position.x * 0.13);
-    context.beginPath();
-    context.moveTo(player.tailX, -4);
-    context.lineTo(player.tailX - 10 - flameFlicker * 8, 0);
-    context.lineTo(player.tailX, 4);
-    context.strokeStyle = "#70f0b1";
-    context.stroke();
-    context.restore();
-
-    for (const mount of player.weapons) {
-      this.renderWeaponMount(player, mount, animationTime);
-    }
-
-    context.strokeStyle = "rgba(61, 227, 255, 0.2)";
-    context.lineWidth = 1;
-    context.setLineDash([4, 8]);
-    context.beginPath();
-    context.moveTo(player.position.x, player.position.y);
-    context.lineTo(this.input.aim.x, this.input.aim.y);
-    context.stroke();
-    context.setLineDash([]);
-
-    context.beginPath();
-    context.arc(this.input.aim.x, this.input.aim.y, 9, 0, Math.PI * 2);
-    context.moveTo(this.input.aim.x - 14, this.input.aim.y);
-    context.lineTo(this.input.aim.x - 5, this.input.aim.y);
-    context.moveTo(this.input.aim.x + 5, this.input.aim.y);
-    context.lineTo(this.input.aim.x + 14, this.input.aim.y);
-    context.strokeStyle = "rgba(216, 251, 255, 0.72)";
-    context.stroke();
-  }
-
-  private renderWeaponMount(player: Player, mount: WeaponMount, time: number): void {
-    const context = this.context;
-    const definition = WEAPONS[mount.id];
-    const position = this.weaponPosition(mount);
-    const maximum = weaponMaxDurability(definition, mount.level);
-    const damaged = mount.health < maximum;
-    const blinking = mount.hitFlash > 0 && Math.floor(time * 18) % 2 === 0;
-
-    if (definition.movement) {
-      context.save();
-      context.strokeStyle = `${definition.color}2e`;
-      context.lineWidth = 1;
-      context.setLineDash([3, 6]);
-      context.beginPath();
-      context.moveTo(player.position.x, player.position.y);
-      context.lineTo(position.x, position.y);
-      context.stroke();
-      context.restore();
-    }
-
-    context.save();
-    context.translate(position.x, position.y);
-    context.rotate(
-      mount.id === "drone" ? this.droneTargetAngle(position, player.angle) : player.angle,
-    );
-    const recoilOffset =
-      definition.recoilDistance * Math.sin((mount.feedback.recoil * Math.PI) / 2);
-    context.translate(-recoilOffset, 0);
-    context.strokeStyle = blinking ? "#ffffff" : definition.color;
-    context.fillStyle = `${definition.color}18`;
-    context.shadowColor = definition.color;
-    context.shadowBlur = blinking ? 18 : 9;
-    context.lineWidth = 1.7;
-    this.tracePolygon(definition.shape);
-    context.fill();
-    context.stroke();
-    this.traceSegments(definition.details);
-    this.renderWeaponMechanism(mount, definition);
-    this.renderMuzzleFlash(mount, definition);
-    context.restore();
-
-    if (damaged || mount.hitFlash > 0) {
-      const width = definition.collisionRadius * 2;
-      const ratio = clamp(mount.health / maximum, 0, 1);
-      context.fillStyle = "rgba(255,255,255,0.12)";
-      context.fillRect(position.x - width / 2, position.y - definition.collisionRadius - 8, width, 2);
-      context.fillStyle = ratio < 0.3 ? "#ff5c75" : definition.color;
-      context.fillRect(position.x - width / 2, position.y - definition.collisionRadius - 8, width * ratio, 2);
-    }
-  }
-
-  private renderWeaponMechanism(
-    mount: WeaponMount,
-    definition: WeaponDefinition,
-  ): void {
-    const context = this.context;
-    context.save();
-    switch (mount.id) {
-      case "rapid":
-      case "rapid2": {
-        const side = mount.id === "rapid" ? -1 : 1;
-        const boltX = 5 - mount.feedback.recoil * 8;
-        context.beginPath();
-        context.moveTo(boltX - 5, side * 2.5);
-        context.lineTo(boltX + 3, side * 2.5);
-        context.lineWidth = 2.5;
-        context.stroke();
-        break;
-      }
-      case "fan": {
-        const barrelAngle = Math.sin(mount.phase) * 0.68;
-        context.beginPath();
-        context.moveTo(-3, 0);
-        context.lineTo(Math.cos(barrelAngle) * 17, Math.sin(barrelAngle) * 17);
-        context.lineWidth = 1.5 + mount.feedback.activity;
-        context.stroke();
-        break;
-      }
-      case "pulse": {
-        const clipCharge = (mount.clipAmmo ?? 0) / pulseClipSize(mount.level);
-        const reloadRemaining = clamp(
-          (mount.cooldown - definition.cooldown) / pulseReloadTime(mount.level),
-          0,
-          1,
-        );
-        const visibleCharge = clipCharge * (1 - reloadRemaining);
-        context.beginPath();
-        context.moveTo(-6, 0);
-        context.lineTo(-6 + 22 * visibleCharge, 0);
-        context.lineWidth = 3.5;
-        context.stroke();
-        context.beginPath();
-        context.arc(4, 0, 3 + visibleCharge * 4, 0, Math.PI * 2);
-        context.lineWidth = 1;
-        context.stroke();
-        break;
-      }
-      case "spray": {
-        const barrelCount = 5 + mount.level * 2;
-        const activeBarrel =
-          ((Math.floor(mount.phase) - 1) % barrelCount + barrelCount) % barrelCount;
-        for (let barrel = 0; barrel < barrelCount; barrel += 1) {
-          const arc = barrelCount === 1 ? 0 : barrel / (barrelCount - 1) - 0.5;
-          const angle = arc * (140 * Math.PI) / 180;
-          context.globalAlpha = barrel === activeBarrel ? 1 : 0.4;
-          context.lineWidth = barrel === activeBarrel ? 2.5 : 1;
-          context.beginPath();
-          context.moveTo(-2, 0);
-          context.lineTo(Math.cos(angle) * 15, Math.sin(angle) * 15);
-          context.stroke();
-        }
-        break;
-      }
-      case "laser": {
-        const capacitor = mount.burstShots / 30;
-        context.fillStyle = definition.color;
-        context.globalAlpha = 0.25 + capacitor * 0.65;
-        context.fillRect(-9, -3, 17 * capacitor, 6);
-        context.beginPath();
-        context.arc(4, 0, 4 + capacitor * 3, 0, Math.PI * 2);
-        context.lineWidth = 1 + capacitor * 1.5;
-        context.stroke();
-        break;
-      }
-      case "orbit":
-        context.rotate(mount.motionPhase * 1.8);
-        context.beginPath();
-        context.moveTo(-7, -7);
-        context.lineTo(7, 7);
-        context.moveTo(7, -7);
-        context.lineTo(-7, 7);
-        context.lineWidth = 1 + mount.feedback.activity;
-        context.stroke();
-        break;
-      case "drone": {
-        const wingFlex = Math.sin(mount.motionPhase * 2) * 2;
-        context.beginPath();
-        context.moveTo(-5, -4);
-        context.lineTo(-9, -10 - wingFlex);
-        context.moveTo(-5, 4);
-        context.lineTo(-9, 10 + wingFlex);
-        context.stroke();
-        context.beginPath();
-        context.arc(7, 0, 2.5 + mount.feedback.activity, 0, Math.PI * 2);
-        context.fillStyle = definition.color;
-        context.globalAlpha = 0.45 + mount.feedback.activity * 0.5;
-        context.fill();
-        break;
-      }
-      case "blade": {
-        const sweepEnergy = 0.35 + Math.abs(Math.cos(mount.motionPhase)) * 0.65;
-        context.beginPath();
-        context.moveTo(-16, -2);
-        context.lineTo(22, 0);
-        context.lineTo(-16, 2);
-        context.globalAlpha = sweepEnergy;
-        context.lineWidth = 1.5 + mount.feedback.activity * 2;
-        context.stroke();
-        break;
-      }
-      case "rail": {
-        const charge = clamp(
-          1 - mount.cooldown / weaponCooldown(definition, mount.level),
-          0,
-          1,
-        );
-        const railSpread = 3 + charge * 2;
-        context.beginPath();
-        context.moveTo(-10, -railSpread);
-        context.lineTo(18, -railSpread);
-        context.moveTo(-10, railSpread);
-        context.lineTo(18, railSpread);
-        context.stroke();
-        context.beginPath();
-        context.moveTo(-10, 0);
-        context.lineTo(-10 + 30 * charge, 0);
-        context.lineWidth = 2.5;
-        context.stroke();
-        break;
-      }
-      case "flak": {
-        const chamberRadius = 4 + mount.feedback.activity * 4;
-        context.beginPath();
-        context.arc(1, 0, chamberRadius, 0, Math.PI * 2);
-        context.lineWidth = 1 + mount.feedback.activity * 1.5;
-        context.stroke();
-        break;
-      }
-      case "shell":
-      case "shell2": {
-        const barrelLength = 15 - mount.feedback.recoil * 3;
-        for (const angle of shellAngles(mount.id, mount.level)) {
-          context.beginPath();
-          context.moveTo(Math.cos(angle) * 2, Math.sin(angle) * 2);
-          context.lineTo(Math.cos(angle) * barrelLength, Math.sin(angle) * barrelLength);
-          context.lineWidth = 1.5;
-          context.stroke();
-        }
-        break;
-      }
-    }
-    context.restore();
-  }
-
-  private renderMuzzleFlash(mount: WeaponMount, definition: WeaponDefinition): void {
-    if (mount.feedback.muzzleFlashes.length === 0) {
-      return;
-    }
-    const context = this.context;
-    for (const flash of mount.feedback.muzzleFlashes) {
-      const length = definition.muzzleFlashSize * (0.55 + flash.intensity * 0.45);
-      const width = 2 + definition.muzzleFlashSize * 0.28 * flash.intensity;
-      context.save();
-      context.rotate(flash.angle);
-      context.translate(definition.muzzleOffset.x, definition.muzzleOffset.y);
-      context.globalAlpha = 0.35 + flash.intensity * 0.65;
-      context.fillStyle = "#ffffff";
-      context.beginPath();
-      context.moveTo(0, 0);
-      context.lineTo(length, -width);
-      context.lineTo(length * 0.65, 0);
-      context.lineTo(length, width);
-      context.closePath();
-      context.fill();
-      context.strokeStyle = definition.color;
-      context.lineWidth = 1.25;
-      context.stroke();
-      context.restore();
-    }
-  }
-
-  private renderEnemy(enemy: Enemy): void {
-    const context = this.context;
-    const color = enemy.hitFlash > 0 ? "#fff4f6" : ENEMIES[enemy.kind].color;
-    context.save();
-    context.translate(enemy.position.x, enemy.position.y);
-    context.rotate(enemy.kind === "eagle" ? enemy.velocity.angle : Math.PI);
-    context.strokeStyle = color;
-    context.fillStyle = enemy.kind === "boss" ? "rgba(255, 199, 102, 0.06)" : "rgba(255, 92, 117, 0.055)";
-    context.shadowColor = color;
-    context.shadowBlur = enemy.kind === "boss" ? 20 : 9;
-    context.lineWidth = enemy.kind === "boss" ? 2.5 : 1.5;
-
-    const definition = ENEMIES[enemy.kind];
-    this.tracePolygon(definition.shape);
-    context.fill();
-    context.stroke();
-    this.traceSegments(definition.details);
-    if (enemy.kind === "boss") {
-      context.rotate(-enemy.age * 0.7);
-      context.beginPath();
-      context.arc(0, 0, enemy.radius * 0.55, 0, Math.PI * 2);
-      context.stroke();
-    }
-    context.restore();
-
-    if (enemy.kind === "boss") {
-      const width = 300;
-      const ratio = clamp(enemy.health / enemy.maxHealth, 0, 1);
-      context.fillStyle = "rgba(255,255,255,0.09)";
-      context.fillRect(WORLD_WIDTH / 2 - width / 2, 24, width, 5);
-      context.fillStyle = "#ffc766";
-      context.fillRect(WORLD_WIDTH / 2 - width / 2, 24, width * ratio, 5);
-    }
-  }
-
-  private tracePolygon(points: readonly Point[]): void {
-    const first = points[0];
-    if (!first) {
-      return;
-    }
-    this.context.beginPath();
-    this.context.moveTo(first.x, first.y);
-    for (let index = 1; index < points.length; index += 1) {
-      const point = points[index];
-      if (point) {
-        this.context.lineTo(point.x, point.y);
-      }
-    }
-    this.context.closePath();
-  }
-
-  private traceSegments(segments: readonly (readonly [Point, Point])[]): void {
-    for (const [start, end] of segments) {
-      this.context.beginPath();
-      this.context.moveTo(start.x, start.y);
-      this.context.lineTo(end.x, end.y);
-      this.context.stroke();
-    }
+    this.renderer.render({
+      state: this.state,
+      time,
+      elapsed: this.elapsed,
+      worldHeight: this.worldHeight,
+      screenFlash: this.screenFlash,
+      player: this.player,
+      aim: this.input.aim,
+      stars: this.stars,
+      nebulas: this.nebulas,
+      backdropDebris: this.backdropDebris,
+      projectiles: this.projectiles,
+      enemies: this.enemies,
+      particles: this.particles,
+      wireFragments: this.wireFragments,
+    });
   }
 
   private getSnapshot(): GameSnapshot {
@@ -2594,6 +2122,7 @@ export class Game {
       const ratio = nextWorldHeight / this.worldHeight;
       if (this.player) {
         this.player.position.y *= ratio;
+        this.syncMountTransforms(this.player);
       }
       for (const enemy of this.enemies) enemy.position.y *= ratio;
       for (const projectile of this.projectiles) projectile.position.y *= ratio;

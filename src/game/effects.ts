@@ -18,8 +18,11 @@ export interface EffectParticle {
 
 export function advanceEffectParticle(particle: EffectParticle, delta: number): boolean {
   particle.life -= delta;
-  particle.position.add(particle.velocity.clone().scale(delta));
-  particle.velocity.scale(Math.pow(particle.drag, delta));
+  particle.position.x += particle.velocity.x * delta;
+  particle.position.y += particle.velocity.y * delta;
+  const dragScale = Math.pow(particle.drag, delta);
+  particle.velocity.x *= dragScale;
+  particle.velocity.y *= dragScale;
   particle.size = Math.max(0, particle.size + particle.growth * delta);
   particle.rotation += particle.spin * delta;
   return particle.life > 0;

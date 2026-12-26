@@ -106,8 +106,11 @@ export function createWireExplosion(options: WireExplosionOptions): WireFragment
 
 export function advanceWireFragment(fragment: WireFragment, delta: number): boolean {
   fragment.life -= delta;
-  fragment.position.add(fragment.velocity.clone().scale(delta));
-  fragment.velocity.scale(Math.pow(fragment.drag, delta));
+  fragment.position.x += fragment.velocity.x * delta;
+  fragment.position.y += fragment.velocity.y * delta;
+  const dragScale = Math.pow(fragment.drag, delta);
+  fragment.velocity.x *= dragScale;
+  fragment.velocity.y *= dragScale;
   fragment.rotation += fragment.spin * delta;
   return fragment.life > 0;
 }

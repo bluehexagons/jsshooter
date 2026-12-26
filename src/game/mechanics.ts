@@ -16,9 +16,12 @@ export function usesFallbackCannon(mountedWeaponCount: number): boolean {
 }
 
 export function transformLocalPoint(origin: Point, angle: number, offset: Point): Vector {
-  return new Vector(origin.x, origin.y)
-    .add(Vector.fromAngle(angle, offset.x))
-    .add(Vector.fromAngle(angle + Math.PI / 2, offset.y));
+  const cosine = Math.cos(angle);
+  const sine = Math.sin(angle);
+  return new Vector(
+    origin.x + offset.x * cosine - offset.y * sine,
+    origin.y + offset.x * sine + offset.y * cosine,
+  );
 }
 
 export function segmentCircleHitFraction(
@@ -65,16 +68,17 @@ export function segmentCircleHit(
   if (fraction === null) {
     return null;
   }
-  const hitPoint = new Vector(
-    start.x + (end.x - start.x) * fraction,
-    start.y + (end.y - start.y) * fraction,
-  );
-  const normal = Vector.between(center, hitPoint).normalize();
-  if (normal.length === 0) {
-    normal.x = start.x - end.x;
-    normal.y = start.y - end.y;
-    normal.normalize();
+  const hitX = start.x + (end.x - start.x) * fraction;
+  const hitY = start.y + (end.y - start.y) * fraction;
+  let nx = hitX - center.x;
+  let ny = hitY - center.y;
+  let length = Math.hypot(nx, ny);
+  if (length === 0) {
+    nx = start.x - end.x;
+    ny = start.y - end.y;
+    length = Math.hypot(nx, ny);
   }
+  const normal = length > 0 ? new Vector(nx / length, ny / length) : new Vector();
   return { fraction, normal };
 }
 
@@ -97,67 +101,89 @@ export function segmentRectangleHit(
 ): SegmentHit | null {
   let entry = 0;
   let exit = 1;
-  let normal = new Vector();
-  const axes = [
-    {
-      start: start.x,
-      delta: end.x - start.x,
-      minimum: center.x - halfWidth,
-      maximum: center.x + halfWidth,
-      negativeNormal: new Vector(-1, 0),
-      positiveNormal: new Vector(1, 0),
-    },
-    {
-      start: start.y,
-      delta: end.y - start.y,
-      minimum: center.y - halfHeight,
-      maximum: center.y + halfHeight,
-      negativeNormal: new Vector(0, -1),
-      positiveNormal: new Vector(0, 1),
-    },
-  ];
+  let normalX = 0;
+  let normalY = 0;
 
-  for (const axis of axes) {
-    if (Math.abs(axis.delta) < Number.EPSILON) {
-      if (axis.start < axis.minimum || axis.start > axis.maximum) {
-        return null;
-      }
-      continue;
+  const dx = end.x - start.x;
+  const minX = center.x - halfWidth;
+  const maxX = center.x + halfWidth;
+  if (Math.abs(dx) < Number.EPSILON) {
+    if (start.x < minX || start.x > maxX) {
+      return null;
     }
-    const minimumFraction = (axis.minimum - axis.start) / axis.delta;
-    const maximumFraction = (axis.maximum - axis.start) / axis.delta;
-    const nearFraction = Math.min(minimumFraction, maximumFraction);
-    const farFraction = Math.max(minimumFraction, maximumFraction);
-    const nearNormal = axis.delta > 0 ? axis.negativeNormal : axis.positiveNormal;
-    if (nearFraction > entry + HIT_EPSILON) {
-      entry = nearFraction;
-      normal = nearNormal.clone();
-    } else if (
-      nearFraction >= 0 &&
-      Math.abs(nearFraction - entry) <= HIT_EPSILON
-    ) {
-      normal.add(nearNormal).normalize();
+  } else {
+    const invDx = 1 / dx;
+    const t1 = (minX - start.x) * invDx;
+    const t2 = (maxX - start.x) * invDx;
+    const nearX = t1 < t2 ? t1 : t2;
+    const farX = t1 < t2 ? t2 : t1;
+    const nearNormalX = dx > 0 ? -1 : 1;
+    if (nearX > entry + HIT_EPSILON) {
+      entry = nearX;
+      normalX = nearNormalX;
+      normalY = 0;
+    } else if (nearX >= 0 && Math.abs(nearX - entry) <= HIT_EPSILON) {
+      normalX += nearNormalX;
     }
-    exit = Math.min(exit, farFraction);
+    if (farX < exit) {
+      exit = farX;
+    }
     if (entry > exit) {
       return null;
     }
   }
+
+  const dy = end.y - start.y;
+  const minY = center.y - halfHeight;
+  const maxY = center.y + halfHeight;
+  if (Math.abs(dy) < Number.EPSILON) {
+    if (start.y < minY || start.y > maxY) {
+      return null;
+    }
+  } else {
+    const invDy = 1 / dy;
+    const t1 = (minY - start.y) * invDy;
+    const t2 = (maxY - start.y) * invDy;
+    const nearY = t1 < t2 ? t1 : t2;
+    const farY = t1 < t2 ? t2 : t1;
+    const nearNormalY = dy > 0 ? -1 : 1;
+    if (nearY > entry + HIT_EPSILON) {
+      entry = nearY;
+      normalX = 0;
+      normalY = nearNormalY;
+    } else if (nearY >= 0 && Math.abs(nearY - entry) <= HIT_EPSILON) {
+      normalY += nearNormalY;
+    }
+    if (farY < exit) {
+      exit = farY;
+    }
+    if (entry > exit) {
+      return null;
+    }
+  }
+
   if (entry < 0 || entry > 1) {
     return null;
   }
-  if (normal.length === 0) {
-    normal = new Vector(start.x - end.x, start.y - end.y).normalize();
+
+  let length = Math.hypot(normalX, normalY);
+  if (length === 0) {
+    normalX = start.x - end.x;
+    normalY = start.y - end.y;
+    length = Math.hypot(normalX, normalY);
   }
+  const normal = length > 0 ? new Vector(normalX / length, normalY / length) : new Vector();
   return { fraction: entry, normal };
 }
 
 export function reflectVector(velocity: Point, normal: Point): Vector {
-  const unitNormal = new Vector(normal.x, normal.y).normalize();
-  const projection = velocity.x * unitNormal.x + velocity.y * unitNormal.y;
+  const length = Math.hypot(normal.x, normal.y);
+  const ux = length > 0 ? normal.x / length : 0;
+  const uy = length > 0 ? normal.y / length : 0;
+  const projection = velocity.x * ux + velocity.y * uy;
   return new Vector(
-    velocity.x - 2 * projection * unitNormal.x,
-    velocity.y - 2 * projection * unitNormal.y,
+    velocity.x - 2 * projection * ux,
+    velocity.y - 2 * projection * uy,
   );
 }
 
@@ -176,5 +202,7 @@ export function rectangleCircleOverlap(
     rectangleCenter.y - halfHeight,
     Math.min(circleCenter.y, rectangleCenter.y + halfHeight),
   );
-  return Math.hypot(circleCenter.x - closestX, circleCenter.y - closestY) <= radius;
+  const dx = circleCenter.x - closestX;
+  const dy = circleCenter.y - closestY;
+  return dx * dx + dy * dy <= radius * radius;
 }

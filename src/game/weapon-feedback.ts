@@ -29,12 +29,24 @@ export function advanceWeaponFeedback(
   delta: number,
   recoilDistance: number,
 ): WeaponFeedback {
+  if (
+    feedback.recoil === 0 &&
+    feedback.activity === 0 &&
+    feedback.muzzleFlashes.length === 0
+  ) {
+    return feedback;
+  }
   const recoilRecovery = Math.max(5, 18 / Math.max(1, recoilDistance));
+  const nextFlashes: WeaponMuzzleFlash[] = [];
+  for (const flash of feedback.muzzleFlashes) {
+    const intensity = flash.intensity - delta * 15;
+    if (intensity > 0) {
+      nextFlashes.push({ angle: flash.angle, intensity });
+    }
+  }
   return {
     recoil: Math.max(0, feedback.recoil - delta * recoilRecovery),
-    muzzleFlashes: feedback.muzzleFlashes
-      .map((flash) => ({ ...flash, intensity: flash.intensity - delta * 15 }))
-      .filter((flash) => flash.intensity > 0),
+    muzzleFlashes: nextFlashes,
     activity: Math.max(0, feedback.activity - delta * 2.2),
   };
 }
