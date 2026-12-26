@@ -978,23 +978,29 @@ export class GameRenderer {
     const centerX = WORLD_WIDTH / 2;
     const y = 72;
     context.save();
-    context.globalAlpha = opacity;
     context.textAlign = "center";
     context.textBaseline = "middle";
+    context.font = '600 18px "Space Grotesk", system-ui, sans-serif';
+
+    const measuredWidth =
+      typeof context.measureText === "function"
+        ? context.measureText(banner.title).width
+        : banner.title.length * 11;
+    const ruleGap = Math.max(64, measuredWidth / 2 + 18);
+    const ruleOuter = ruleGap + 56;
 
     context.strokeStyle = banner.color;
     context.lineWidth = 1;
     context.globalAlpha = opacity * 0.45;
     context.beginPath();
-    context.moveTo(centerX - 180, y);
-    context.lineTo(centerX - 96, y);
-    context.moveTo(centerX + 96, y);
-    context.lineTo(centerX + 180, y);
+    context.moveTo(centerX - ruleOuter, y);
+    context.lineTo(centerX - ruleGap, y);
+    context.moveTo(centerX + ruleGap, y);
+    context.lineTo(centerX + ruleOuter, y);
     context.stroke();
 
     context.globalAlpha = opacity;
     context.fillStyle = banner.color;
-    context.font = '600 18px "Space Grotesk", system-ui, sans-serif';
     context.fillText(banner.title, centerX, y);
 
     if (banner.subtitle) {

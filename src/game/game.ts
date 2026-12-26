@@ -171,6 +171,7 @@ export class Game {
   private uiCooldown = 0;
   private screenFlash = 0;
   private shakeIntensity = 0;
+  private shakePhase = 0;
   private worldHeight = WORLD_HEIGHT;
   private engineParticleCooldown = 0;
   private destructionCountdown = 0;
@@ -290,6 +291,7 @@ export class Game {
     );
     this.screenFlash = 0;
     this.shakeIntensity = 0;
+    this.shakePhase = 0;
     this.shakeOffset.x = 0;
     this.shakeOffset.y = 0;
     this.banner = null;
@@ -337,6 +339,7 @@ export class Game {
     this.engineParticleCooldown = 0;
     this.screenFlash = 0;
     this.shakeIntensity = 0;
+    this.shakePhase = 0;
     this.shakeOffset.x = 0;
     this.shakeOffset.y = 0;
     this.banner = null;
@@ -659,6 +662,11 @@ export class Game {
     }
 
     this.pendingRespawn = false;
+    this.shakeIntensity = 0;
+    this.shakePhase = 0;
+    this.shakeOffset.x = 0;
+    this.shakeOffset.y = 0;
+    this.banner = null;
     this.saveHighScore();
     this.setState("gameover");
   }
@@ -684,10 +692,11 @@ export class Game {
   private updateEffectsState(delta: number, flashDecay: number): void {
     this.screenFlash = Math.max(0, this.screenFlash - delta * flashDecay);
     if (this.shakeIntensity > 0) {
+      this.shakePhase += delta;
       this.shakeIntensity = Math.max(0, this.shakeIntensity - delta * 24);
       if (this.shakeIntensity > 0.05) {
-        this.shakeOffset.x = Math.sin(this.elapsed * 95) * this.shakeIntensity;
-        this.shakeOffset.y = Math.cos(this.elapsed * 117) * this.shakeIntensity * 0.8;
+        this.shakeOffset.x = Math.sin(this.shakePhase * 95) * this.shakeIntensity;
+        this.shakeOffset.y = Math.cos(this.shakePhase * 117) * this.shakeIntensity * 0.8;
       } else {
         this.shakeIntensity = 0;
         this.shakeOffset.x = 0;

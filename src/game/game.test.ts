@@ -340,6 +340,9 @@ describe("Game lifecycle and state integrity", () => {
       player: { health: number; invulnerable: number };
       score: number;
       credits: number;
+      shakeIntensity: number;
+      shakeOffset: { x: number; y: number };
+      banner: { title: string } | null;
       damagePlayer: (damage: number) => void;
     };
     internals.score = 950;
@@ -349,6 +352,15 @@ describe("Game lifecycle and state integrity", () => {
 
     expect(states.at(-1)).toBe("destroyed");
     expect(rafCallbacks.size).toBe(1);
+    expect(internals.banner?.title).toBe("SIGNAL LOST");
+
+    // Screen shake oscillates across frames even though elapsed flight time is frozen during destruction.
+    stepFrame(25);
+    const firstShakeX = internals.shakeOffset.x;
+    const firstShakeY = internals.shakeOffset.y;
+    stepFrame(25);
+    expect(internals.shakeOffset.x).not.toBeCloseTo(firstShakeX, 4);
+    expect(internals.shakeOffset.y).not.toBeCloseTo(firstShakeY, 4);
 
     for (let step = 0; step < 60 && states.at(-1) !== "gameover"; step += 1) {
       stepFrame(40);
@@ -356,6 +368,10 @@ describe("Game lifecycle and state integrity", () => {
 
     expect(states.at(-1)).toBe("gameover");
     expect(rafCallbacks.size).toBe(0);
+    expect(internals.shakeIntensity).toBe(0);
+    expect(internals.shakeOffset.x).toBe(0);
+    expect(internals.shakeOffset.y).toBe(0);
+    expect(internals.banner).toBeNull();
     expect(setItemSpy).toHaveBeenCalledWith("corvus-high-score", "950");
 
     game.dispose();

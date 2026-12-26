@@ -397,6 +397,23 @@ export class GameUiController {
     if (this.currentState !== "menu" || this.ships.length === 0) {
       return;
     }
+    if (
+      (event.code === "Enter" || event.code === "NumpadEnter") &&
+      !event.repeat &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      const targetShipId = (event.target as { dataset?: { shipId?: string } } | null)?.dataset
+        ?.shipId as ShipId | undefined;
+      if (targetShipId && targetShipId !== this.currentSelectedShip) {
+        this.selectShip(targetShipId);
+        return;
+      }
+      this.actions?.start(this.currentSelectedShip);
+      return;
+    }
     const currentIndex = this.ships.findIndex((ship) => ship.id === this.currentSelectedShip);
     if (currentIndex < 0) {
       return;
@@ -423,11 +440,12 @@ export class GameUiController {
   private readonly handleWindowKeyDown = (event: KeyboardEvent): void => {
     if (
       this.currentState !== "menu" ||
+      event.defaultPrevented ||
       event.repeat ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
-      event.code !== "Enter" ||
+      (event.code !== "Enter" && event.code !== "NumpadEnter") ||
       isInteractiveElement(event.target)
     ) {
       return;

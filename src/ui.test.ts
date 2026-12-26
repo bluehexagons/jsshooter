@@ -268,6 +268,35 @@ describe("GameUiController", () => {
     raw.shipGrid.dispatch("keydown", endKey);
     expect(ui.selectedShip).toBe(SHIPS.at(-1)!.id);
 
+    // Pressing Enter on the already-selected ship card inside ship-grid launches immediately.
+    const selectedCardEnter = {
+      code: "Enter",
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: raw.shipGrid.children.at(-1),
+      preventDefault: vi.fn(),
+    };
+    raw.shipGrid.dispatch("keydown", selectedCardEnter);
+    expect(selectedCardEnter.preventDefault).toHaveBeenCalledTimes(1);
+    expect(actions.start).toHaveBeenCalledWith(SHIPS.at(-1)!.id);
+
+    // Pressing Enter on a different Tab-focused card selects it first rather than launching the wrong frame.
+    const unselectedCardEnter = {
+      code: "Enter",
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: raw.shipGrid.children[0],
+      preventDefault: vi.fn(),
+    };
+    raw.shipGrid.dispatch("keydown", unselectedCardEnter);
+    expect(unselectedCardEnter.preventDefault).toHaveBeenCalledTimes(1);
+    expect(ui.selectedShip).toBe("rounded");
+    expect(actions.start).toHaveBeenCalledTimes(1);
+
     // Double-clicking a ship card selects and launches immediately.
     raw.shipGrid.children[2]!.dispatch("dblclick");
     expect(ui.selectedShip).toBe("tank");
@@ -276,6 +305,7 @@ describe("GameUiController", () => {
     // Enter on body launches, while Enter on an interactive button/link is left alone.
     const linkEnter = {
       code: "Enter",
+      defaultPrevented: false,
       repeat: false,
       ctrlKey: false,
       metaKey: false,
@@ -288,6 +318,7 @@ describe("GameUiController", () => {
 
     const bodyEnter = {
       code: "Enter",
+      defaultPrevented: false,
       repeat: false,
       ctrlKey: false,
       metaKey: false,
@@ -297,7 +328,7 @@ describe("GameUiController", () => {
     };
     win.dispatch("keydown", bodyEnter);
     expect(bodyEnter.preventDefault).toHaveBeenCalledTimes(1);
-    expect(actions.start).toHaveBeenCalledTimes(2);
+    expect(actions.start).toHaveBeenCalledTimes(3);
 
     ui.dispose();
   });

@@ -106,12 +106,22 @@ describe("GameAudio", () => {
     audio.playWeaponShot("rapid");
     expect(mock.oscillators).toHaveLength(2);
 
-    // Flak and explosions share one cached noise buffer.
+    // Flak and explosions share one cached 1-second noise buffer (covers 0.62s player destruction).
     audio.playFlakDetonate();
     clock += 100;
     audio.playEnemyDestroy(false);
     expect(mock.ctx.createBuffer).toHaveBeenCalledTimes(1);
+    expect(mock.ctx.createBuffer).toHaveBeenCalledWith(1, mock.ctx.sampleRate, mock.ctx.sampleRate);
     expect(mock.noiseSources).toHaveLength(2);
+
+    // Suspended AudioContext skips scheduling oscillators and noise until unlocked/running.
+    mock.ctx.state = "suspended";
+    clock += 200;
+    audio.playWeaponShot("rail");
+    audio.playEnemyDestroy(true);
+    expect(mock.oscillators).toHaveLength(4);
+    expect(mock.noiseSources).toHaveLength(2);
+    mock.ctx.state = "running";
 
     // Toggling mute persists to localStorage and suppresses further voices.
     expect(audio.toggleMute()).toBe(true);

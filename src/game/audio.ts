@@ -290,7 +290,7 @@ export class GameAudio {
     if (typeof ctx.createBuffer !== "function") {
       return null;
     }
-    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.5));
+    const length = Math.max(1, Math.floor(ctx.sampleRate));
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let index = 0; index < length; index += 1) {
@@ -310,7 +310,7 @@ export class GameAudio {
   ): void {
     const ctx = this.ensureContext();
     const destination = this.outputNode;
-    if (!ctx || !destination) {
+    if (!ctx || !destination || ctx.state !== "running") {
       return;
     }
     const start = ctx.currentTime + delay;
@@ -339,7 +339,7 @@ export class GameAudio {
   ): void {
     const ctx = this.ensureContext();
     const destination = this.outputNode;
-    if (!ctx || !destination) {
+    if (!ctx || !destination || ctx.state !== "running") {
       return;
     }
     const buffer = this.getNoiseBuffer(ctx);

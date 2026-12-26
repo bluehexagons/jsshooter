@@ -27,6 +27,7 @@ function createMockContext() {
     setLineDash: vi.fn(),
     drawImage: vi.fn(),
     fillText: vi.fn(),
+    measureText: vi.fn((text: string) => ({ width: text.length * 12 })),
     createLinearGradient: vi.fn(() => gradient),
     createRadialGradient: vi.fn(() => gradient),
     fillStyle: "",
@@ -311,6 +312,48 @@ describe("GameRenderer", () => {
     // Linear gradient is cached across frames at the same worldHeight.
     renderer.render(buildFrame());
     expect(ctx.createLinearGradient).toHaveBeenCalledTimes(1);
+
+    renderer.dispose();
+  });
+
+  it("sizes combat banner accent rules from measured title width so long titles never strike through", () => {
+    const ctx = createMockContext();
+    const canvas = { width: 1200, height: 600 } as HTMLCanvasElement;
+    const renderer = new GameRenderer(
+      canvas,
+      ctx as unknown as CanvasRenderingContext2D,
+    );
+
+    const longTitle = "BACKUP FRAME DEPLOYING";
+    renderer.render(
+      buildFrame({
+        player: null,
+        enemies: [],
+        projectiles: [],
+        particles: [],
+        wireFragments: [],
+        touchMove: null,
+        banner: {
+          title: longTitle,
+          subtitle: "−2,500 CR",
+          color: "#3de3ff",
+          life: 1,
+          maxLife: 1.45,
+        },
+      }),
+    );
+
+    const measuredWidth = longTitle.length * 12;
+    const expectedGap = measuredWidth / 2 + 18;
+    const bannerMoveCalls = ctx.moveTo.mock.calls.filter(([, y]) => y === 72);
+    const bannerLineCalls = ctx.lineTo.mock.calls.filter(([, y]) => y === 72);
+
+    expect(ctx.measureText).toHaveBeenCalledWith(longTitle);
+    expect(bannerMoveCalls).toHaveLength(2);
+    expect(bannerLineCalls).toHaveLength(2);
+    // Left inner endpoint is strictly left of the title half-width; right inner endpoint is strictly right.
+    expect(bannerLineCalls[0]![0]).toBeCloseTo(600 - expectedGap, 3);
+    expect(bannerMoveCalls[1]![0]).toBeCloseTo(600 + expectedGap, 3);
 
     renderer.dispose();
   });
