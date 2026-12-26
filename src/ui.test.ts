@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { SHIPS, WEAPONS } from "./game/config";
 import type { GameSnapshot, ShopItem } from "./game/types";
-import { formatTime, GameUiController, type GameActions, type GameUiElements } from "./ui";
+import {
+  formatTime,
+  GameUiController,
+  type GameActions,
+  type GameUiElements,
+  weaponShortcutDisplay,
+} from "./ui";
 
 class MockClassList {
   private readonly classes = new Set<string>();
@@ -34,7 +40,7 @@ class MockElement {
   public readonly dataset: Record<string, string> = {};
   public readonly style: Record<string, string> = {};
   public readonly classList = new MockClassList();
-  public readonly listeners = new Map<string, Set<() => void>>();
+  public readonly listeners = new Map<string, Set<(event?: unknown) => void>>();
   public className = "";
   public type = "";
   public textContent = "";
@@ -62,7 +68,7 @@ class MockElement {
     return this.attributes.get(name) ?? null;
   }
 
-  public addEventListener(type: string, listener: () => void): void {
+  public addEventListener(type: string, listener: (event?: unknown) => void): void {
     let bucket = this.listeners.get(type);
     if (!bucket) {
       bucket = new Set();
@@ -71,14 +77,18 @@ class MockElement {
     bucket.add(listener);
   }
 
-  public removeEventListener(type: string, listener: () => void): void {
+  public removeEventListener(type: string, listener: (event?: unknown) => void): void {
     this.listeners.get(type)?.delete(listener);
   }
 
-  public click(): void {
-    for (const listener of [...(this.listeners.get("click") ?? [])]) {
-      listener();
+  public dispatch(type: string, event?: unknown): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+      listener(event);
     }
+  }
+
+  public click(): void {
+    this.dispatch("click");
   }
 }
 
@@ -87,6 +97,14 @@ function createMockDom() {
     createElement: (tag: string) => new MockElement(tag),
     createElementNS: (_ns: string, tag: string) => new MockElement(tag),
   } as unknown as Document;
+
+  const winTarget = new MockElement("window");
+  const quickModeButtons = (["upgrade", "repair", "reload"] as const).map((action) => {
+    const btn = new MockElement("button");
+    btn.dataset.quickAction = action;
+    btn.setAttribute("aria-pressed", String(action === "upgrade"));
+    return btn;
+  });
 
   const elements = {
     shipGrid: new MockElement("div"),
@@ -104,7 +122,9 @@ function createMockDom() {
     hangar: new MockElement("section"),
     weaponGrid: new MockElement("div"),
     repairButton: new MockElement("button"),
+    repairLabel: new MockElement("span"),
     quickActionValue: new MockElement("strong"),
+    quickModeButtons,
     healthFill: new MockElement("div"),
     healthValue: new MockElement("strong"),
     creditsValue: new MockElement("strong"),
@@ -113,7 +133,28 @@ function createMockDom() {
     timeValue: new MockElement("strong"),
   };
 
-  return { doc, raw: elements, elements: elements as unknown as GameUiElements };
+  return {
+    doc,
+    win: winTarget,
+    raw: elements,
+    elements: elements as unknown as GameUiElements,
+  };
+}
+
+function makeActions(repairCost = 0): GameActions {
+  return {
+    repairCost,
+    start: vi.fn(),
+    togglePause: vi.fn(),
+    resume: vi.fn(),
+    returnToMenu: vi.fn(),
+    setQuickAction: vi.fn(),
+    repairShip: vi.fn(() => true),
+    purchaseWeapon: vi.fn(() => true),
+    upgradeWeapon: vi.fn(() => true),
+    repairWeapon: vi.fn(() => true),
+    reloadWeapon: vi.fn(() => true),
+  };
 }
 
 function makeSnapshot(overrides: Partial<GameSnapshot> = {}): GameSnapshot {
@@ -161,76 +202,135 @@ describe("formatTime", () => {
   });
 });
 
+describe("weaponShortcutDisplay", () => {
+  it("reflects the active quick-action mode and target button state", () => {
+    const empty = makeShopItem({ hotkeySlot: 0 });
+    expect(weaponShortcutDisplay(empty, "upgrade")).toEqual({
+      text: "Z + 1 · buy",
+      target: "primary",
+    });
+    expect(weaponShortcutDisplay(empty, "repair")).toEqual({
+      text: "X + 1 · not installed",
+      target: null,
+    });
+
+    const damagedWithAmmo = makeShopItem({
+      hotkeySlot: 2,
+      level: 2,
+      repairCost: 18,
+      maxAmmo: 25,
+      reloadCost: 40,
+    });
+    expect(weaponShortcutDisplay(damagedWithAmmo, "repair")).toEqual({
+      text: "X + 3 · repair",
+      target: "repair",
+    });
+    expect(weaponShortcutDisplay(damagedWithAmmo, "reload")).toEqual({
+      text: "C + 3 · reload",
+      target: "reload",
+    });
+
+    const unlimited = makeShopItem({
+      definition: WEAPONS.rapid,
+      hotkeySlot: 1,
+      level: 1,
+      maxAmmo: null,
+    });
+    expect(weaponShortcutDisplay(unlimited, "reload")).toEqual({
+      text: "C + 2 · unlimited",
+      target: null,
+    });
+  });
+});
+
 describe("GameUiController", () => {
-  it("builds ship selection cards, updates pressed state, and launches the selected frame", () => {
-    const { doc, raw, elements } = createMockDom();
-    const ui = new GameUiController(elements, SHIPS, doc);
-    const actions: GameActions = {
-      repairCost: 0,
-      start: vi.fn(),
-      togglePause: vi.fn(),
-      resume: vi.fn(),
-      returnToMenu: vi.fn(),
-      repairShip: vi.fn(() => true),
-      purchaseWeapon: vi.fn(() => true),
-      upgradeWeapon: vi.fn(() => true),
-      repairWeapon: vi.fn(() => true),
-      reloadWeapon: vi.fn(() => true),
-    };
+  it("supports ship arrow navigation, double-click launch, and menu Enter launch", () => {
+    const { doc, win, raw, elements } = createMockDom();
+    const ui = new GameUiController(elements, SHIPS, doc, win as unknown as Window);
+    const actions = makeActions();
     ui.attach(actions);
 
     expect(raw.shipGrid.children).toHaveLength(SHIPS.length);
     expect(ui.selectedShip).toBe("rounded");
 
-    raw.shipGrid.children[1]!.click();
+    const rightKey = { code: "ArrowRight", preventDefault: vi.fn() };
+    raw.shipGrid.dispatch("keydown", rightKey);
     expect(ui.selectedShip).toBe("sprayer");
-    expect(raw.shipGrid.children[0]!.getAttribute("aria-pressed")).toBe("false");
-    expect(raw.shipGrid.children[1]!.getAttribute("aria-pressed")).toBe("true");
+    expect(rightKey.preventDefault).toHaveBeenCalledTimes(1);
+    expect(raw.shipGrid.children[1]!.focus).toHaveBeenCalledTimes(1);
     expect(raw.shipDescription.textContent).toContain("Hull 90");
 
-    raw.launchButton.click();
-    expect(actions.start).toHaveBeenCalledWith("sprayer");
+    const endKey = { code: "End", preventDefault: vi.fn() };
+    raw.shipGrid.dispatch("keydown", endKey);
+    expect(ui.selectedShip).toBe(SHIPS.at(-1)!.id);
+
+    // Double-clicking a ship card selects and launches immediately.
+    raw.shipGrid.children[2]!.dispatch("dblclick");
+    expect(ui.selectedShip).toBe("tank");
+    expect(actions.start).toHaveBeenCalledWith("tank");
+
+    // Enter on body launches, while Enter on an interactive button/link is left alone.
+    const linkEnter = {
+      code: "Enter",
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: "A" },
+      preventDefault: vi.fn(),
+    };
+    win.dispatch("keydown", linkEnter);
+    expect(linkEnter.preventDefault).not.toHaveBeenCalled();
+
+    const bodyEnter = {
+      code: "Enter",
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: "BODY" },
+      preventDefault: vi.fn(),
+    };
+    win.dispatch("keydown", bodyEnter);
+    expect(bodyEnter.preventDefault).toHaveBeenCalledTimes(1);
+    expect(actions.start).toHaveBeenCalledTimes(2);
 
     ui.dispose();
   });
 
-  it("reconciles hangar weapon cards in place and dispatches buy, upgrade, repair, and reload", () => {
-    const { doc, raw, elements } = createMockDom();
-    const ui = new GameUiController(elements, SHIPS, doc);
-    const actions: GameActions = {
-      repairCost: 30,
-      start: vi.fn(),
-      togglePause: vi.fn(),
-      resume: vi.fn(),
-      returnToMenu: vi.fn(),
-      repairShip: vi.fn(() => true),
-      purchaseWeapon: vi.fn(() => true),
-      upgradeWeapon: vi.fn(() => true),
-      repairWeapon: vi.fn(() => true),
-      reloadWeapon: vi.fn(() => true),
-    };
+  it("reconciles hangar cards in place, syncs quick-mode pills, and highlights active targets", () => {
+    const { doc, win, raw, elements } = createMockDom();
+    const ui = new GameUiController(elements, SHIPS, doc, win as unknown as Window);
+    const actions = makeActions(30);
     ui.attach(actions);
 
     ui.updateSnapshot(makeSnapshot({ health: 20, maxHealth: 100 }), [makeShopItem()]);
     expect(raw.healthFill.style.background).toBe("var(--red)");
-    expect(raw.repairButton.textContent).toBe("Repair hull · 30 cr");
+    expect(raw.repairLabel.textContent).toBe("Repair hull · 30 cr");
     expect(raw.repairButton.classList.contains("affordable")).toBe(true);
 
+    // Clicking the Repair mode button requests quick-action change.
+    raw.quickModeButtons[1]!.click();
+    expect(actions.setQuickAction).toHaveBeenCalledWith("repair");
+
     const card = raw.weaponGrid.children[0]!;
+    const detailsDiv = card.children[0]!;
+    const shortcutEl = detailsDiv.children[2]!;
     const actionsDiv = card.children[1]!;
     const primaryBtn = actionsDiv.children[0]!;
     const repairBtn = actionsDiv.children[1]!;
     const reloadBtn = actionsDiv.children[2]!;
 
     expect(primaryBtn.textContent).toBe("Buy · 25 cr");
+    expect(primaryBtn.classList.contains("quick-target")).toBe(true);
     expect(repairBtn.hidden).toBe(true);
     expect(reloadBtn.hidden).toBe(true);
 
     primaryBtn.click();
     expect(actions.purchaseWeapon).toHaveBeenCalledWith("pulse");
 
-    // After installing, the exact same DOM button instances must be updated in place.
-    ui.updateSnapshot(makeSnapshot(), [
+    // Switching snapshot to repair mode highlights the repair button in place.
+    ui.updateSnapshot(makeSnapshot({ quickAction: "repair" }), [
       makeShopItem({
         level: 1,
         cost: 50,
@@ -249,9 +349,11 @@ describe("GameUiController", () => {
 
     expect(raw.weaponGrid.children[0]).toBe(card);
     expect(actionsDiv.children[0]).toBe(primaryBtn);
-    expect(primaryBtn.textContent).toBe("Upgrade · 50 cr");
-    expect(repairBtn.hidden).toBe(false);
-    expect(reloadBtn.hidden).toBe(false);
+    expect(raw.quickModeButtons[0]!.getAttribute("aria-pressed")).toBe("false");
+    expect(raw.quickModeButtons[1]!.getAttribute("aria-pressed")).toBe("true");
+    expect(shortcutEl.textContent).toBe("X + 1 · repair");
+    expect(primaryBtn.classList.contains("quick-target")).toBe(false);
+    expect(repairBtn.classList.contains("quick-target")).toBe(true);
 
     primaryBtn.click();
     repairBtn.click();
@@ -264,20 +366,9 @@ describe("GameUiController", () => {
   });
 
   it("manages overlays, pause label, and gameover focus cleanly", () => {
-    const { doc, raw, elements } = createMockDom();
-    const ui = new GameUiController(elements, SHIPS, doc);
-    const actions: GameActions = {
-      repairCost: 0,
-      start: vi.fn(),
-      togglePause: vi.fn(),
-      resume: vi.fn(),
-      returnToMenu: vi.fn(),
-      repairShip: vi.fn(() => true),
-      purchaseWeapon: vi.fn(() => true),
-      upgradeWeapon: vi.fn(() => true),
-      repairWeapon: vi.fn(() => true),
-      reloadWeapon: vi.fn(() => true),
-    };
+    const { doc, win, raw, elements } = createMockDom();
+    const ui = new GameUiController(elements, SHIPS, doc, win as unknown as Window);
+    const actions = makeActions();
     ui.attach(actions);
 
     ui.updateState("paused", makeSnapshot({ state: "paused" }));

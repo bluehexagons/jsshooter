@@ -1,8 +1,14 @@
 import { WORLD_HEIGHT, WORLD_WIDTH } from "./config";
-import { Vector } from "./vector";
+import { clamp, type Point, Vector } from "./vector";
 
 type PointerRole = "move" | "fire";
 export type QuickAction = "upgrade" | "repair" | "reload";
+
+export interface TouchMoveIndicator {
+  readonly origin: Point;
+  readonly position: Point;
+  readonly radius: number;
+}
 
 interface ActivePointer {
   role: PointerRole;
@@ -10,16 +16,22 @@ interface ActivePointer {
   position: Vector;
 }
 
-const MOVEMENT_KEYS = new Set([
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "KeyW",
-  "KeyA",
-  "KeyS",
-  "KeyD",
-]);
+const TOUCH_DEADZONE = 8;
+const TOUCH_MAX_RADIUS = 76;
+
+const HORIZONTAL_KEY_DIRECTION: Readonly<Partial<Record<string, -1 | 1>>> = {
+  KeyA: -1,
+  ArrowLeft: -1,
+  KeyD: 1,
+  ArrowRight: 1,
+};
+
+const VERTICAL_KEY_DIRECTION: Readonly<Partial<Record<string, -1 | 1>>> = {
+  KeyW: -1,
+  ArrowUp: -1,
+  KeyS: 1,
+  ArrowDown: 1,
+};
 
 const ACTION_BY_KEY: Readonly<Partial<Record<string, QuickAction>>> = {
   KeyZ: "upgrade",
@@ -27,9 +39,35 @@ const ACTION_BY_KEY: Readonly<Partial<Record<string, QuickAction>>> = {
   KeyC: "reload",
 };
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") {
+    return false;
+  }
+  const element = target as { tagName?: string; isContentEditable?: boolean };
+  if (element.isContentEditable) {
+    return true;
+  }
+  const tag = element.tagName?.toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function armorySlotFromCode(code: string): number | null {
+  if (code.length === 6 && code.startsWith("Digit")) {
+    const slot = code.charCodeAt(5) - 49;
+    return slot >= 0 && slot <= 4 ? slot : null;
+  }
+  if (code.length === 7 && code.startsWith("Numpad")) {
+    const slot = code.charCodeAt(6) - 49;
+    return slot >= 0 && slot <= 4 ? slot : null;
+  }
+  return null;
+}
+
 export class InputController {
   private readonly keys = new Set<string>();
   private readonly pointers = new Map<number, ActivePointer>();
+  private lastHorizontal: -1 | 1 = 1;
+  private lastVertical: -1 | 1 = 1;
   private mouseFiring = false;
   private keyboardFiring = false;
   private enabled = false;
@@ -44,11 +82,13 @@ export class InputController {
     private readonly onPauseRequest: () => void,
     private readonly onQuickAction: (action: QuickAction, slot: number) => void,
     private readonly onQuickActionChange: () => void,
+    private readonly onRepairShip?: () => void,
   ) {
     canvas.addEventListener("pointerdown", this.handlePointerDown);
     canvas.addEventListener("pointermove", this.handlePointerMove);
     canvas.addEventListener("pointerup", this.handlePointerEnd);
     canvas.addEventListener("pointercancel", this.handlePointerEnd);
+    canvas.addEventListener("lostpointercapture", this.handlePointerLost);
     canvas.addEventListener("contextmenu", this.handleContextMenu);
     window.addEventListener("keydown", this.handleKeyDown, { passive: false });
     window.addEventListener("keyup", this.handleKeyUp, { passive: false });
@@ -60,6 +100,7 @@ export class InputController {
     this.canvas.removeEventListener("pointermove", this.handlePointerMove);
     this.canvas.removeEventListener("pointerup", this.handlePointerEnd);
     this.canvas.removeEventListener("pointercancel", this.handlePointerEnd);
+    this.canvas.removeEventListener("lostpointercapture", this.handlePointerLost);
     this.canvas.removeEventListener("contextmenu", this.handleContextMenu);
     window.removeEventListener("keydown", this.handleKeyDown);
     window.removeEventListener("keyup", this.handleKeyUp);
@@ -78,38 +119,98 @@ export class InputController {
     this.hotkeysEnabled = enabled;
   }
 
+  public setQuickAction(action: QuickAction): void {
+    if (this.quickAction !== action) {
+      this.quickAction = action;
+      this.onQuickActionChange();
+    }
+  }
+
   public setWorldHeight(height: number): void {
     if (height <= 0 || this.worldHeight <= 0) {
       return;
     }
     const ratio = height / this.worldHeight;
-    this.aim.y *= ratio;
+    this.aim.y = clamp(this.aim.y * ratio, 0, height);
     for (const pointer of this.pointers.values()) {
-      pointer.origin.y *= ratio;
-      pointer.position.y *= ratio;
+      pointer.origin.y = clamp(pointer.origin.y * ratio, 0, height);
+      pointer.position.y = clamp(pointer.position.y * ratio, 0, height);
     }
     this.worldHeight = height;
   }
 
-  public get movement(): Vector {
-    const keyboard = new Vector(
-      Number(this.keys.has("KeyD") || this.keys.has("ArrowRight")) -
-        Number(this.keys.has("KeyA") || this.keys.has("ArrowLeft")),
-      Number(this.keys.has("KeyS") || this.keys.has("ArrowDown")) -
-        Number(this.keys.has("KeyW") || this.keys.has("ArrowUp")),
-    ).limit(1);
+  public get touchMoveIndicator(): TouchMoveIndicator | null {
+    if (!this.enabled) {
+      return null;
+    }
+    for (const pointer of this.pointers.values()) {
+      if (pointer.role === "move") {
+        return {
+          origin: pointer.origin,
+          position: pointer.position,
+          radius: TOUCH_MAX_RADIUS,
+        };
+      }
+    }
+    return null;
+  }
 
-    const touch = [...this.pointers.values()].find((pointer) => pointer.role === "move");
-    if (touch) {
-      keyboard.add(Vector.between(touch.origin, touch.position).scale(1 / 70).limit(1));
+  public get movement(): Vector {
+    const rightHeld = this.keys.has("KeyD") || this.keys.has("ArrowRight");
+    const leftHeld = this.keys.has("KeyA") || this.keys.has("ArrowLeft");
+    const downHeld = this.keys.has("KeyS") || this.keys.has("ArrowDown");
+    const upHeld = this.keys.has("KeyW") || this.keys.has("ArrowUp");
+
+    const keyboardX =
+      rightHeld && leftHeld ? this.lastHorizontal : Number(rightHeld) - Number(leftHeld);
+    const keyboardY =
+      downHeld && upHeld ? this.lastVertical : Number(downHeld) - Number(upHeld);
+
+    const movement = new Vector(keyboardX, keyboardY).limit(1);
+
+    for (const pointer of this.pointers.values()) {
+      if (pointer.role !== "move") {
+        continue;
+      }
+      const dx = pointer.position.x - pointer.origin.x;
+      const dy = pointer.position.y - pointer.origin.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance > TOUCH_DEADZONE) {
+        const magnitude = Math.min(
+          1,
+          (distance - TOUCH_DEADZONE) / (TOUCH_MAX_RADIUS - TOUCH_DEADZONE),
+        );
+        movement.x += (dx / distance) * magnitude;
+        movement.y += (dy / distance) * magnitude;
+      }
+      break;
     }
 
-    return keyboard.limit(1);
+    return movement.limit(1);
   }
 
   public get firing(): boolean {
-    const touchFiring = [...this.pointers.values()].some((pointer) => pointer.role === "fire");
-    return this.enabled && (this.mouseFiring || this.keyboardFiring || touchFiring);
+    if (!this.enabled) {
+      return false;
+    }
+    if (this.mouseFiring || this.keyboardFiring) {
+      return true;
+    }
+    for (const pointer of this.pointers.values()) {
+      if (pointer.role === "fire") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasPointerWithRole(role: PointerRole): boolean {
+    for (const pointer of this.pointers.values()) {
+      if (pointer.role === role) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
@@ -132,7 +233,17 @@ export class InputController {
       return;
     }
 
-    const role: PointerRole = position.x < WORLD_WIDTH * 0.46 ? "move" : "fire";
+    const hasMove = this.hasPointerWithRole("move");
+    const hasFire = this.hasPointerWithRole("fire");
+    let role: PointerRole;
+    if (hasMove) {
+      role = "fire";
+    } else if (hasFire) {
+      role = position.x < WORLD_WIDTH * 0.6 ? "move" : "fire";
+    } else {
+      role = position.x < WORLD_WIDTH * 0.46 ? "move" : "fire";
+    }
+
     this.pointers.set(event.pointerId, {
       role,
       origin: position.clone(),
@@ -152,7 +263,16 @@ export class InputController {
     const pointer = this.pointers.get(event.pointerId);
     if (pointer) {
       pointer.position = position;
-      if (pointer.role === "fire") {
+      if (pointer.role === "move") {
+        const dx = position.x - pointer.origin.x;
+        const dy = position.y - pointer.origin.y;
+        const distance = Math.hypot(dx, dy);
+        if (distance > TOUCH_MAX_RADIUS) {
+          const pull = (distance - TOUCH_MAX_RADIUS) / distance;
+          pointer.origin.x = clamp(pointer.origin.x + dx * pull, 0, WORLD_WIDTH);
+          pointer.origin.y = clamp(pointer.origin.y + dy * pull, 0, this.worldHeight);
+        }
+      } else {
         this.aim.x = position.x;
         this.aim.y = position.y;
       }
@@ -169,6 +289,20 @@ export class InputController {
 
   private readonly handlePointerEnd = (event: PointerEvent): void => {
     if (event.pointerType === "mouse" || event.pointerType === "pen") {
+      const primaryReleased =
+        event.type === "pointercancel" ||
+        event.button === 0 ||
+        event.button === undefined ||
+        (typeof event.buttons === "number" && (event.buttons & 1) === 0);
+      if (primaryReleased) {
+        this.mouseFiring = false;
+      }
+    }
+    this.pointers.delete(event.pointerId);
+  };
+
+  private readonly handlePointerLost = (event: PointerEvent): void => {
+    if (event.pointerType === "mouse" || event.pointerType === "pen") {
       this.mouseFiring = false;
     }
     this.pointers.delete(event.pointerId);
@@ -179,7 +313,7 @@ export class InputController {
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) {
       return;
     }
     if (this.hotkeysEnabled) {
@@ -190,32 +324,48 @@ export class InputController {
         event.preventDefault();
         return;
       }
-      const nextAction = ACTION_BY_KEY[event.code];
-      if (nextAction) {
-        if (this.quickAction !== nextAction) {
-          this.quickAction = nextAction;
-          this.onQuickActionChange();
+      if (event.code === "KeyR") {
+        if (!event.repeat) {
+          this.onRepairShip?.();
         }
         event.preventDefault();
         return;
       }
-      if (event.code.length === 6 && event.code.startsWith("Digit")) {
-        const slot = event.code.charCodeAt(5) - 49;
-        if (slot >= 0 && slot <= 4) {
-          if (!event.repeat) {
-            this.onQuickAction(this.quickAction, slot);
-          }
-          event.preventDefault();
-          return;
+      const nextAction = ACTION_BY_KEY[event.code];
+      if (nextAction) {
+        this.setQuickAction(nextAction);
+        event.preventDefault();
+        return;
+      }
+      const slot = armorySlotFromCode(event.code);
+      if (slot !== null) {
+        if (!event.repeat) {
+          this.onQuickAction(this.quickAction, slot);
         }
+        event.preventDefault();
+        return;
       }
     }
     if (!this.enabled) {
       return;
     }
-    if (MOVEMENT_KEYS.has(event.code)) {
+    const horizontal = HORIZONTAL_KEY_DIRECTION[event.code];
+    if (horizontal !== undefined) {
       this.keys.add(event.code);
+      if (!event.repeat) {
+        this.lastHorizontal = horizontal;
+      }
       event.preventDefault();
+      return;
+    }
+    const vertical = VERTICAL_KEY_DIRECTION[event.code];
+    if (vertical !== undefined) {
+      this.keys.add(event.code);
+      if (!event.repeat) {
+        this.lastVertical = vertical;
+      }
+      event.preventDefault();
+      return;
     }
     if (event.code === "Space") {
       this.keyboardFiring = true;
@@ -246,8 +396,12 @@ export class InputController {
       return this.aim.clone();
     }
     return new Vector(
-      ((event.clientX - bounds.left) / bounds.width) * WORLD_WIDTH,
-      ((event.clientY - bounds.top) / bounds.height) * this.worldHeight,
+      clamp(((event.clientX - bounds.left) / bounds.width) * WORLD_WIDTH, 0, WORLD_WIDTH),
+      clamp(
+        ((event.clientY - bounds.top) / bounds.height) * this.worldHeight,
+        0,
+        this.worldHeight,
+      ),
     );
   }
 }

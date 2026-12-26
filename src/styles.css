@@ -372,6 +372,13 @@ kbd {
   display: none;
 }
 
+.repair-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 .repair-button.affordable {
   border-color: rgba(112, 240, 177, 0.4);
   color: var(--green);
@@ -387,6 +394,36 @@ kbd {
 .quick-help strong {
   color: var(--cyan);
   text-transform: uppercase;
+}
+
+.quick-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.quick-mode-button {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 0.66rem;
+  cursor: pointer;
+  transition: 140ms ease;
+  transition-property: color, background, border-color;
+}
+
+.quick-mode-button:hover,
+.quick-mode-button[aria-pressed="true"] {
+  border-color: var(--cyan);
+  color: var(--ink);
+  background: var(--cyan-soft);
 }
 
 .weapon-grid {
@@ -432,11 +469,20 @@ kbd {
   text-transform: uppercase;
 }
 
+.weapon-card .weapon-shortcut.dimmed {
+  color: var(--muted);
+}
+
 .weapon-action {
   min-width: 84px;
   padding: 8px 10px;
   color: var(--cyan);
   font-size: 0.68rem;
+}
+
+.weapon-action.quick-target:not(:disabled) {
+  border-color: rgba(61, 227, 255, 0.68);
+  background: rgba(61, 227, 255, 0.11);
 }
 
 .weapon-actions {
@@ -446,15 +492,15 @@ kbd {
 
 .controls {
   display: grid;
-  grid-template-columns: 0.7fr 2fr;
+  grid-template-columns: 0.65fr 2.1fr;
   align-items: center;
   box-shadow: none;
 }
 
 .controls dl {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 16px;
   margin: 0;
 }
 
@@ -471,6 +517,7 @@ kbd {
   min-height: 28px;
   color: var(--ink);
   font-size: 0.68rem;
+  line-height: 1.55;
 }
 
 .controls dd {
@@ -498,9 +545,19 @@ footer a {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .controls,
+  .controls {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+
   .controls dl {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (pointer: coarse) {
+  .mobile-hint {
+    display: flex;
   }
 }
 

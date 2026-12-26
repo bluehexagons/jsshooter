@@ -1,4 +1,5 @@
 import type { ShipDefinition, ShipId, WeaponId } from "./game/config";
+import type { QuickAction } from "./game/input";
 import type { GameSnapshot, GameState, ShopItem } from "./game/types";
 
 export interface GameUiElements {
@@ -17,7 +18,9 @@ export interface GameUiElements {
   hangar: HTMLElement;
   weaponGrid: HTMLElement;
   repairButton: HTMLButtonElement;
+  repairLabel: HTMLElement;
   quickActionValue: HTMLElement;
+  quickModeButtons: readonly HTMLButtonElement[];
   healthFill: HTMLElement;
   healthValue: HTMLElement;
   creditsValue: HTMLElement;
@@ -32,11 +35,19 @@ export interface GameActions {
   togglePause(): void;
   resume(): void;
   returnToMenu(): void;
+  setQuickAction(action: QuickAction): void;
   repairShip(): boolean;
   purchaseWeapon(id: WeaponId): boolean;
   upgradeWeapon(id: WeaponId): boolean;
   repairWeapon(id: WeaponId): boolean;
   reloadWeapon(id: WeaponId): boolean;
+}
+
+export type ShortcutTarget = "primary" | "repair" | "reload" | null;
+
+export interface WeaponShortcutDisplay {
+  readonly text: string;
+  readonly target: ShortcutTarget;
 }
 
 interface WeaponCardRefs {
@@ -59,7 +70,7 @@ interface HudCache {
   wave: string;
   score: string;
   time: string;
-  quickAction: string;
+  quickAction: QuickAction | null;
   repairText: string;
   repairDisabled: boolean | null;
   repairAffordable: boolean | null;
@@ -74,10 +85,63 @@ export function formatTime(secondsTotal: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
+export function weaponShortcutDisplay(
+  item: ShopItem,
+  quickAction: QuickAction,
+): WeaponShortcutDisplay {
+  const slot = item.hotkeySlot + 1;
+  const installed = item.level !== null;
+
+  if (quickAction === "upgrade") {
+    if (!installed) {
+      return { text: `Z + ${slot} · buy`, target: item.disabledReason === null ? "primary" : null };
+    }
+    if (item.disabledReason !== null) {
+      return { text: `Z + ${slot} · ${item.disabledReason.toLowerCase()}`, target: null };
+    }
+    return { text: `Z + ${slot} · upgrade`, target: "primary" };
+  }
+
+  if (quickAction === "repair") {
+    if (!installed) {
+      return { text: `X + ${slot} · not installed`, target: null };
+    }
+    if (item.repairCost > 0) {
+      return { text: `X + ${slot} · repair`, target: "repair" };
+    }
+    return { text: `X + ${slot} · integrity full`, target: null };
+  }
+
+  if (!installed) {
+    return { text: `C + ${slot} · not installed`, target: null };
+  }
+  if (item.maxAmmo === null) {
+    return { text: `C + ${slot} · unlimited`, target: null };
+  }
+  if (item.reloadCost > 0) {
+    return { text: `C + ${slot} · reload`, target: "reload" };
+  }
+  return { text: `C + ${slot} · ammo full`, target: null };
+}
+
 function setTextIfChanged(element: HTMLElement, next: string): void {
   if (element.textContent !== next) {
     element.textContent = next;
   }
+}
+
+function isInteractiveElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") {
+    return false;
+  }
+  const tag = (target as { tagName?: string }).tagName?.toUpperCase();
+  return (
+    tag === "BUTTON" ||
+    tag === "A" ||
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT"
+  );
 }
 
 export class GameUiController {
@@ -87,6 +151,10 @@ export class GameUiController {
   private renderedArmoryKey = "";
   private readonly weaponCards = new Map<WeaponId, WeaponCardRefs>();
   private readonly shipCards: HTMLButtonElement[] = [];
+  private readonly quickModeListeners: Array<{
+    button: HTMLButtonElement;
+    listener: () => void;
+  }> = [];
   private readonly hudCache: HudCache = {
     healthWidth: "",
     healthColor: "",
@@ -95,7 +163,7 @@ export class GameUiController {
     wave: "",
     score: "",
     time: "",
-    quickAction: "",
+    quickAction: null,
     repairText: "",
     repairDisabled: null,
     repairAffordable: null,
@@ -105,6 +173,8 @@ export class GameUiController {
     private readonly elements: GameUiElements,
     private readonly ships: readonly ShipDefinition[],
     private readonly doc: Document = document,
+    private readonly win: Pick<Window, "addEventListener" | "removeEventListener"> | null =
+      typeof window !== "undefined" ? window : null,
   ) {
     this.currentSelectedShip = ships[0]?.id ?? "rounded";
     for (const ship of ships) {
@@ -119,6 +189,20 @@ export class GameUiController {
     this.elements.resumeButton.addEventListener("click", this.handleResumeClick);
     this.elements.newFlightButton.addEventListener("click", this.handleNewFlightClick);
     this.elements.repairButton.addEventListener("click", this.handleRepairShipClick);
+    this.elements.shipGrid.addEventListener("keydown", this.handleShipGridKeyDown);
+    this.win?.addEventListener("keydown", this.handleWindowKeyDown);
+
+    for (const button of this.elements.quickModeButtons) {
+      const action = button.dataset.quickAction as QuickAction | undefined;
+      if (!action) {
+        continue;
+      }
+      const listener = (): void => {
+        this.actions?.setQuickAction(action);
+      };
+      button.addEventListener("click", listener);
+      this.quickModeListeners.push({ button, listener });
+    }
   }
 
   public get selectedShip(): ShipId {
@@ -135,19 +219,29 @@ export class GameUiController {
     this.elements.resumeButton.removeEventListener("click", this.handleResumeClick);
     this.elements.newFlightButton.removeEventListener("click", this.handleNewFlightClick);
     this.elements.repairButton.removeEventListener("click", this.handleRepairShipClick);
+    this.elements.shipGrid.removeEventListener("keydown", this.handleShipGridKeyDown);
+    this.win?.removeEventListener("keydown", this.handleWindowKeyDown);
+    for (const { button, listener } of this.quickModeListeners) {
+      button.removeEventListener("click", listener);
+    }
+    this.quickModeListeners.length = 0;
     this.weaponCards.clear();
     this.renderedArmoryKey = "";
     this.actions = undefined;
   }
 
-  public selectShip(id: ShipId): void {
+  public selectShip(id: ShipId, moveFocus = false): void {
     const ship = this.ships.find((candidate) => candidate.id === id);
     if (!ship) {
       return;
     }
     this.currentSelectedShip = ship.id;
     for (const card of this.shipCards) {
-      card.setAttribute("aria-pressed", String(card.dataset.shipId === ship.id));
+      const selected = card.dataset.shipId === ship.id;
+      card.setAttribute("aria-pressed", String(selected));
+      if (selected && moveFocus) {
+        card.focus?.({ preventScroll: true });
+      }
     }
     this.elements.shipDescription.textContent = `${ship.description} Hull ${ship.hull} · Speed ${ship.speed} · ${ship.armory.length} compatible weapons.`;
   }
@@ -166,7 +260,7 @@ export class GameUiController {
       this.elements.statusKicker.textContent = "Flight suspended";
       this.elements.statusTitle.textContent = "Paused";
       this.elements.statusCopy.textContent =
-        "The simulation is frozen. Tune your loadout or resume when ready.";
+        "The simulation is frozen. Press P or Esc to resume, or tune your loadout below.";
       this.elements.resumeButton.textContent = "Resume";
     } else if (state === "gameover") {
       this.elements.statusKicker.textContent = "Signal lost";
@@ -192,8 +286,6 @@ export class GameUiController {
     const waveText = snapshot.state === "menu" ? "—" : String(snapshot.wave).padStart(2, "0");
     const scoreText = snapshot.score.toLocaleString();
     const timeText = formatTime(snapshot.elapsed);
-    const quickActionText =
-      snapshot.quickAction === "upgrade" ? "buy / upgrade" : snapshot.quickAction;
 
     const cache = this.hudCache;
     if (cache.healthWidth !== healthWidth) {
@@ -224,9 +316,16 @@ export class GameUiController {
       cache.time = timeText;
       this.elements.timeValue.textContent = timeText;
     }
-    if (cache.quickAction !== quickActionText) {
-      cache.quickAction = quickActionText;
-      this.elements.quickActionValue.textContent = quickActionText;
+    if (cache.quickAction !== snapshot.quickAction) {
+      cache.quickAction = snapshot.quickAction;
+      this.elements.quickActionValue.textContent =
+        snapshot.quickAction === "upgrade" ? "buy / upgrade" : snapshot.quickAction;
+      for (const button of this.elements.quickModeButtons) {
+        button.setAttribute(
+          "aria-pressed",
+          String(button.dataset.quickAction === snapshot.quickAction),
+        );
+      }
     }
 
     const repairText =
@@ -236,7 +335,7 @@ export class GameUiController {
 
     if (cache.repairText !== repairText) {
       cache.repairText = repairText;
-      this.elements.repairButton.textContent = repairText;
+      this.elements.repairLabel.textContent = repairText;
     }
     if (cache.repairDisabled !== repairDisabled) {
       cache.repairDisabled = repairDisabled;
@@ -247,7 +346,7 @@ export class GameUiController {
       this.elements.repairButton.classList.toggle("affordable", repairAffordable);
     }
 
-    this.syncShop(shop);
+    this.syncShop(shop, snapshot.quickAction);
   }
 
   private readonly handleLaunchClick = (): void => {
@@ -272,6 +371,49 @@ export class GameUiController {
 
   private readonly handleRepairShipClick = (): void => {
     this.actions?.repairShip();
+  };
+
+  private readonly handleShipGridKeyDown = (event: KeyboardEvent): void => {
+    if (this.currentState !== "menu" || this.ships.length === 0) {
+      return;
+    }
+    const currentIndex = this.ships.findIndex((ship) => ship.id === this.currentSelectedShip);
+    if (currentIndex < 0) {
+      return;
+    }
+    let nextIndex: number | null = null;
+    if (event.code === "ArrowRight" || event.code === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % this.ships.length;
+    } else if (event.code === "ArrowLeft" || event.code === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + this.ships.length) % this.ships.length;
+    } else if (event.code === "Home") {
+      nextIndex = 0;
+    } else if (event.code === "End") {
+      nextIndex = this.ships.length - 1;
+    }
+    if (nextIndex !== null) {
+      event.preventDefault();
+      const targetShip = this.ships[nextIndex];
+      if (targetShip) {
+        this.selectShip(targetShip.id, true);
+      }
+    }
+  };
+
+  private readonly handleWindowKeyDown = (event: KeyboardEvent): void => {
+    if (
+      this.currentState !== "menu" ||
+      event.repeat ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.code !== "Enter" ||
+      isInteractiveElement(event.target)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    this.actions?.start(this.currentSelectedShip);
   };
 
   private createShipCard(ship: ShipDefinition): HTMLButtonElement {
@@ -309,6 +451,10 @@ export class GameUiController {
     role.textContent = ship.role;
     button.append(svg, name, role);
     button.addEventListener("click", () => this.selectShip(ship.id));
+    button.addEventListener("dblclick", () => {
+      this.selectShip(ship.id);
+      this.actions?.start(ship.id);
+    });
     return button;
   }
 
@@ -377,7 +523,7 @@ export class GameUiController {
     return { element: card, refs };
   }
 
-  private syncShop(items: readonly ShopItem[]): void {
+  private syncShop(items: readonly ShopItem[], quickAction: QuickAction): void {
     const armoryKey = items.map((item) => item.definition.id).join(",");
     if (armoryKey !== this.renderedArmoryKey) {
       this.renderedArmoryKey = armoryKey;
@@ -398,10 +544,12 @@ export class GameUiController {
       const installed = item.level !== null;
       refs.installed = installed;
 
-      setTextIfChanged(
-        refs.shortcut,
-        `Z + ${item.hotkeySlot + 1} · ${installed ? "upgrade" : "buy"}`,
-      );
+      const shortcutInfo = weaponShortcutDisplay(item, quickAction);
+      setTextIfChanged(refs.shortcut, shortcutInfo.text);
+      refs.shortcut.classList.toggle("dimmed", shortcutInfo.target === null);
+      refs.primaryAction.classList.toggle("quick-target", shortcutInfo.target === "primary");
+      refs.repairAction.classList.toggle("quick-target", shortcutInfo.target === "repair");
+      refs.reloadAction.classList.toggle("quick-target", shortcutInfo.target === "reload");
 
       refs.owned.hidden = !installed;
       refs.integrity.hidden = !installed;

@@ -182,6 +182,7 @@ export class Game {
       () => this.togglePause(),
       (action, slot) => this.applyQuickAction(action, slot),
       () => this.emitSnapshot(),
+      () => this.repairShip(),
     );
     this.stars = Array.from({ length: 190 }, () => ({
       x: Math.random() * WORLD_WIDTH,
@@ -441,6 +442,13 @@ export class Game {
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
+  }
+
+  public setQuickAction(action: QuickAction): void {
+    if (!this.canManageLoadout) {
+      return;
+    }
+    this.input.setQuickAction(action);
   }
 
   public repairShip(): boolean {
@@ -1985,6 +1993,8 @@ export class Game {
       screenFlash: this.screenFlash,
       player: this.player,
       aim: this.input.aim,
+      firing: this.input.firing,
+      touchMove: this.input.touchMoveIndicator,
       stars: this.stars,
       nebulas: this.nebulas,
       backdropDebris: this.backdropDebris,

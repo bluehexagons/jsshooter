@@ -29,7 +29,11 @@ const ui = new GameUiController(
     hangar: requiredElement<HTMLElement>("#hangar"),
     weaponGrid: requiredElement<HTMLDivElement>("#weapon-grid"),
     repairButton: requiredElement<HTMLButtonElement>("#repair-button"),
+    repairLabel: requiredElement<HTMLSpanElement>("#repair-label"),
     quickActionValue: requiredElement<HTMLElement>("#quick-action-value"),
+    quickModeButtons: Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".quick-mode-button"),
+    ),
     healthFill: requiredElement<HTMLDivElement>("#health-fill"),
     healthValue: requiredElement<HTMLElement>("#health-value"),
     creditsValue: requiredElement<HTMLElement>("#credits-value"),

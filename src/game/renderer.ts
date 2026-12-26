@@ -139,10 +139,13 @@ export class GameRenderer {
       this.renderEnemy(enemy);
     }
     if (frame.player && (frame.state === "playing" || frame.state === "paused")) {
-      this.renderPlayer(frame.player, frame.aim, frame.elapsed);
+      this.renderPlayer(frame.player, frame.aim, frame.elapsed, frame.firing);
     }
     this.renderWireFragments(frame.wireFragments);
     this.renderSparkAndRingParticles();
+    if (frame.touchMove && frame.state === "playing") {
+      this.renderTouchMoveStick(frame.touchMove);
+    }
 
     if (frame.screenFlash > 0) {
       context.fillStyle = `rgba(255, 55, 88, ${frame.screenFlash * 0.17})`;
@@ -843,7 +846,12 @@ export class GameRenderer {
     context.stroke();
   }
 
-  private renderPlayer(player: Player, aim: Point, animationTime: number): void {
+  private renderPlayer(
+    player: Player,
+    aim: Point,
+    animationTime: number,
+    firing: boolean,
+  ): void {
     const context = this.context;
     const blinking = player.invulnerable > 0 && Math.floor(animationTime * 14) % 2 === 0;
     const alpha = blinking ? 0.42 : 1;
@@ -872,7 +880,7 @@ export class GameRenderer {
       this.renderWeaponMount(player, mount, animationTime);
     }
 
-    context.strokeStyle = "rgba(61, 227, 255, 0.2)";
+    context.strokeStyle = firing ? "rgba(61, 227, 255, 0.28)" : "rgba(61, 227, 255, 0.2)";
     context.lineWidth = 1;
     context.setLineDash([4, 8]);
     context.beginPath();
@@ -881,13 +889,63 @@ export class GameRenderer {
     context.stroke();
     context.setLineDash([]);
 
+    const reticleRadius = firing ? 7.5 : 9;
+    const innerGap = firing ? 4 : 5;
+    const outerReach = firing ? 12.5 : 14;
     context.beginPath();
-    context.arc(aim.x, aim.y, 9, 0, TWO_PI);
-    context.moveTo(aim.x - 14, aim.y);
-    context.lineTo(aim.x - 5, aim.y);
-    context.moveTo(aim.x + 5, aim.y);
-    context.lineTo(aim.x + 14, aim.y);
-    context.strokeStyle = "rgba(216, 251, 255, 0.72)";
+    context.arc(aim.x, aim.y, reticleRadius, 0, TWO_PI);
+    context.moveTo(aim.x - outerReach, aim.y);
+    context.lineTo(aim.x - innerGap, aim.y);
+    context.moveTo(aim.x + innerGap, aim.y);
+    context.lineTo(aim.x + outerReach, aim.y);
+    context.moveTo(aim.x, aim.y - outerReach);
+    context.lineTo(aim.x, aim.y - innerGap);
+    context.moveTo(aim.x, aim.y + innerGap);
+    context.lineTo(aim.x, aim.y + outerReach);
+    context.strokeStyle = firing ? "rgba(216, 251, 255, 0.94)" : "rgba(216, 251, 255, 0.72)";
+    context.lineWidth = firing ? 1.35 : 1;
+    context.stroke();
+
+    if (firing) {
+      context.fillStyle = "#3de3ff";
+      context.beginPath();
+      context.arc(aim.x, aim.y, 1.8, 0, TWO_PI);
+      context.fill();
+    }
+  }
+
+  private renderTouchMoveStick(stick: NonNullable<RenderFrameState["touchMove"]>): void {
+    const context = this.context;
+    const dx = stick.position.x - stick.origin.x;
+    const dy = stick.position.y - stick.origin.y;
+    const distance = Math.hypot(dx, dy);
+    const clampedDistance = Math.min(distance, stick.radius);
+    const knobX = distance > 0 ? stick.origin.x + (dx / distance) * clampedDistance : stick.origin.x;
+    const knobY = distance > 0 ? stick.origin.y + (dy / distance) * clampedDistance : stick.origin.y;
+
+    context.strokeStyle = "rgba(61, 227, 255, 0.32)";
+    context.fillStyle = "rgba(61, 227, 255, 0.05)";
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.arc(stick.origin.x, stick.origin.y, stick.radius, 0, TWO_PI);
+    context.fill();
+    context.stroke();
+
+    if (clampedDistance > 4) {
+      context.strokeStyle = "rgba(61, 227, 255, 0.45)";
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(stick.origin.x, stick.origin.y);
+      context.lineTo(knobX, knobY);
+      context.stroke();
+    }
+
+    context.strokeStyle = "rgba(216, 251, 255, 0.8)";
+    context.fillStyle = "rgba(61, 227, 255, 0.22)";
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.arc(knobX, knobY, 16, 0, TWO_PI);
+    context.fill();
     context.stroke();
   }
 

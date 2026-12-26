@@ -93,12 +93,40 @@
             <h2 id="hangar-title">Hangar uplink</h2>
             <p class="quick-help">
               Mounted weapons intercept impacts and are lost at zero integrity.<br />
-              Quick action: <strong id="quick-action-value" aria-live="polite">upgrade</strong> · select with
-              <kbd>Z</kbd>/<kbd>X</kbd>/<kbd>C</kbd>, then use an armory key
-              <kbd>1</kbd>–<kbd>5</kbd>. Upgrade buys empty entries.
+              Quick action: <strong id="quick-action-value" aria-live="polite">buy / upgrade</strong> ·
+              press <kbd>1</kbd>–<kbd>5</kbd> for that armory entry.
             </p>
+            <div class="quick-mode-bar" role="group" aria-label="Quick action mode">
+              <button
+                class="quick-mode-button"
+                type="button"
+                data-quick-action="upgrade"
+                aria-pressed="true"
+              >
+                <kbd>Z</kbd> Buy / upgrade
+              </button>
+              <button
+                class="quick-mode-button"
+                type="button"
+                data-quick-action="repair"
+                aria-pressed="false"
+              >
+                <kbd>X</kbd> Repair
+              </button>
+              <button
+                class="quick-mode-button"
+                type="button"
+                data-quick-action="reload"
+                aria-pressed="false"
+              >
+                <kbd>C</kbd> Reload
+              </button>
+            </div>
           </div>
-          <button class="repair-button" id="repair-button" type="button"></button>
+          <button class="repair-button" id="repair-button" type="button">
+            <span id="repair-label">Hull at full integrity</span>
+            <kbd>R</kbd>
+          </button>
         </div>
         <div class="weapon-grid" id="weapon-grid"></div>
       </section>
@@ -113,6 +141,7 @@
           <div><dt>Mouse</dt><dd>Aim</dd></div>
           <div><dt>Hold click / <kbd>Space</kbd></dt><dd>Fire</dd></div>
           <div><dt><kbd>P</kbd> / <kbd>Esc</kbd></dt><dd>Pause</dd></div>
+          <div><dt><kbd>R</kbd></dt><dd>Repair hull</dd></div>
           <div><dt><kbd>Z</kbd> / <kbd>X</kbd> / <kbd>C</kbd> + <kbd>1</kbd>–<kbd>5</kbd></dt><dd>Buy / manage mounts</dd></div>
         </dl>
       </section>

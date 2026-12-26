@@ -695,6 +695,19 @@ describe("Game lifecycle and state integrity", () => {
     expect(game.repairWeapon("rapid")).toBe(true);
     expect(rapidMount.health).toBe(initialMountHealth);
 
+    // Quick-action mode switching via public API updates snapshots
+    let latestAction: string | null = null;
+    const game2 = new Game(mockCanvas as unknown as HTMLCanvasElement, {
+      onStateChange: () => {},
+      onSnapshot: (snapshot) => {
+        latestAction = snapshot.quickAction;
+      },
+    });
+    game2.start("rounded");
+    game2.setQuickAction("repair");
+    expect(latestAction).toBe("repair");
+    game2.dispose();
+
     game.dispose();
   });
 });

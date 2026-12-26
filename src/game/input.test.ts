@@ -144,13 +144,23 @@ describe("InputController", () => {
       clientY: 300,
       preventDefault: vi.fn(),
     });
+    // Touch deadzone: tiny movement within 8px stays neutral, full drag reaches 1.
     mockCanvas.dispatch("pointermove", {
       pointerId: 2,
       pointerType: "touch",
       clientX: 200,
-      clientY: 370,
+      clientY: 305,
+    });
+    expect(input.movement.y).toBe(0);
+
+    mockCanvas.dispatch("pointermove", {
+      pointerId: 2,
+      pointerType: "touch",
+      clientX: 200,
+      clientY: 380,
     });
     expect(input.movement.y).toBeCloseTo(1);
+    expect(input.touchMoveIndicator).not.toBeNull();
 
     input.setWorldHeight(720);
     expect(input.aim.y).toBeCloseTo(360);
@@ -168,6 +178,7 @@ describe("InputController", () => {
     );
     expect(mockWindow.listenerCount("keydown")).toBe(1);
     expect(mockCanvas.listenerCount("pointerdown")).toBe(1);
+    expect(mockCanvas.listenerCount("lostpointercapture")).toBe(1);
 
     input.dispose();
 
@@ -178,6 +189,7 @@ describe("InputController", () => {
     expect(mockCanvas.listenerCount("pointermove")).toBe(0);
     expect(mockCanvas.listenerCount("pointerup")).toBe(0);
     expect(mockCanvas.listenerCount("pointercancel")).toBe(0);
+    expect(mockCanvas.listenerCount("lostpointercapture")).toBe(0);
     expect(mockCanvas.listenerCount("contextmenu")).toBe(0);
   });
 
@@ -236,6 +248,154 @@ describe("InputController", () => {
       clientY: 310,
     });
     expect(input.firing).toBe(false);
+
+    input.dispose();
+  });
+
+  it("prioritizes the most recent opposite movement key (SOCD) and resumes the earlier key on release", () => {
+    const input = new InputController(
+      mockCanvas as unknown as HTMLCanvasElement,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    input.setEnabled(true);
+
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyA" }));
+    expect(input.movement.x).toBe(-1);
+
+    // Pressing D while still holding A snaps right instead of deadlocking at 0.
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyD" }));
+    expect(input.movement.x).toBe(1);
+
+    // Releasing D while A is still held immediately resumes moving left.
+    mockWindow.dispatch("keyup", createKeyEvent({ code: "KeyD" }));
+    expect(input.movement.x).toBe(-1);
+
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyW" }));
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyS" }));
+    expect(input.movement.y).toBeGreaterThan(0);
+
+    input.dispose();
+  });
+
+  it("clamps edge-dragged pointer aim, ignores secondary button release, and cleans up on lostpointercapture", () => {
+    const input = new InputController(
+      mockCanvas as unknown as HTMLCanvasElement,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    input.setEnabled(true);
+
+    mockCanvas.dispatch("pointerdown", {
+      button: 0,
+      buttons: 1,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 1500,
+      clientY: -50,
+      preventDefault: vi.fn(),
+    });
+    expect(input.aim.x).toBe(1200);
+    expect(input.aim.y).toBe(0);
+    expect(input.firing).toBe(true);
+
+    // Releasing right mouse button while primary remains held must keep firing.
+    mockCanvas.dispatch("pointerup", {
+      type: "pointerup",
+      button: 2,
+      buttons: 1,
+      pointerId: 1,
+      pointerType: "mouse",
+    });
+    expect(input.firing).toBe(true);
+
+    mockCanvas.dispatch("lostpointercapture", {
+      pointerId: 1,
+      pointerType: "mouse",
+    });
+    expect(input.firing).toBe(false);
+
+    input.dispose();
+  });
+
+  it("uses a floating touch stick tether and assigns a second finger to fire anywhere on screen", () => {
+    const input = new InputController(
+      mockCanvas as unknown as HTMLCanvasElement,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    input.setEnabled(true);
+
+    mockCanvas.dispatch("pointerdown", {
+      button: 0,
+      pointerId: 10,
+      pointerType: "touch",
+      clientX: 150,
+      clientY: 300,
+      preventDefault: vi.fn(),
+    });
+    // Drag far right (250px): floating origin should follow within 76px so reversing is immediate.
+    mockCanvas.dispatch("pointermove", {
+      pointerId: 10,
+      pointerType: "touch",
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.touchMoveIndicator?.origin.x).toBeCloseTo(324);
+
+    // Slight drag back left immediately reverses movement without returning to x=150.
+    mockCanvas.dispatch("pointermove", {
+      pointerId: 10,
+      pointerType: "touch",
+      clientX: 300,
+      clientY: 300,
+    });
+    expect(input.movement.x).toBeLessThan(0);
+
+    // Second finger tapping even on the left half becomes a fire pointer while move stick is active.
+    mockCanvas.dispatch("pointerdown", {
+      button: 0,
+      pointerId: 11,
+      pointerType: "touch",
+      clientX: 300,
+      clientY: 220,
+      preventDefault: vi.fn(),
+    });
+    expect(input.firing).toBe(true);
+    expect(input.aim.x).toBeCloseTo(300);
+    expect(input.aim.y).toBeCloseTo(220);
+
+    input.dispose();
+  });
+
+  it("supports KeyR hull repair, Numpad1-5 armory slots, and ignores editable targets", () => {
+    const onQuickAction = vi.fn();
+    const onRepairShip = vi.fn();
+    const input = new InputController(
+      mockCanvas as unknown as HTMLCanvasElement,
+      vi.fn(),
+      onQuickAction,
+      vi.fn(),
+      onRepairShip,
+    );
+    input.setHotkeysEnabled(true);
+
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyR" }));
+    expect(onRepairShip).toHaveBeenCalledTimes(1);
+
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "Numpad3" }));
+    expect(onQuickAction).toHaveBeenCalledWith("upgrade", 2);
+
+    const editableEvent = {
+      ...createKeyEvent({ code: "KeyR" }),
+      target: { tagName: "INPUT" },
+    };
+    mockWindow.dispatch("keydown", editableEvent);
+    expect(onRepairShip).toHaveBeenCalledTimes(1);
+    expect(editableEvent.preventDefault).not.toHaveBeenCalled();
 
     input.dispose();
   });

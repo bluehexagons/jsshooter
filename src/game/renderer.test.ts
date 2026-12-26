@@ -138,6 +138,8 @@ function buildFrame(overrides: Partial<RenderFrameState> = {}): RenderFrameState
     screenFlash: 0.4,
     player,
     aim: { x: 800, y: 300 },
+    firing: true,
+    touchMove: { origin: { x: 160, y: 420 }, position: { x: 210, y: 390 }, radius: 76 },
     stars: [
       { x: 100, y: 120, depth: 0.2, size: 1, twinkle: 0.5 },
       { x: 600, y: 400, depth: 0.85, size: 1.6, twinkle: 1.2 },

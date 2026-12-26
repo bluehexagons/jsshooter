@@ -14,12 +14,14 @@ Play it at [bluehexagons.github.io/jsshooter](https://bluehexagons.github.io/jss
 
 ## Controls
 
-- Move with WASD or the arrow keys.
+- Move with WASD or the arrow keys (overlapping opposite directions prioritize the most recent key).
 - Aim with the pointer.
 - Hold the primary mouse button or Space to fire.
 - Press P or Escape to pause.
-- Use Z/X/C to select upgrade, repair, or reload, then press 1–5 for that armory entry. Upgrade buys weapons that are not installed yet.
-- On a touch screen, drag on the left side of the playfield to move and touch the right side to aim and fire.
+- Press R to repair the ship hull.
+- Use Z/X/C (or the hangar mode buttons) to select buy/upgrade, repair, or reload, then press 1–5 (or Numpad 1–5) for that armory entry. Upgrade buys weapons that are not installed yet.
+- On the ship selection screen, use arrow keys to browse frames and Enter or double-click to launch.
+- On a touch screen, drag on the left side of the playfield for a floating movement stick and touch anywhere else to aim and fire.
 
 ## Development
 

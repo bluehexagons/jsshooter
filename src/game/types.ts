@@ -2,7 +2,7 @@ import type { ShipDefinition, WeaponDefinition, WeaponId } from "./config";
 import type { WireFragment } from "./destruction";
 import type { EffectParticle } from "./effects";
 import type { EnemyKind, FormationId } from "./enemies";
-import type { QuickAction } from "./input";
+import type { QuickAction, TouchMoveIndicator } from "./input";
 import type { Point, Vector } from "./vector";
 import type { WeaponFeedback } from "./weapon-feedback";
 
@@ -148,6 +148,8 @@ export interface RenderFrameState {
   screenFlash: number;
   player: Player | null;
   aim: Point;
+  firing: boolean;
+  touchMove: TouchMoveIndicator | null;
   stars: readonly Star[];
   nebulas: readonly Nebula[];
   backdropDebris: readonly BackdropDebris[];
