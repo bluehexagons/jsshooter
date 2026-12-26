@@ -252,16 +252,21 @@ describe("GameRenderer", () => {
     expect(ctx.stroke).toHaveBeenCalled();
     expect(ctx.fillRect).toHaveBeenCalled();
 
-    // Backdrop stays cached across minor elapsed increments.
-    const backdropRefreshesBefore = offscreenCtx.createLinearGradient.mock.calls.length;
-    renderer.render({ ...frame, elapsed: 10.05, time: 10.05 });
-    expect(offscreenCtx.createLinearGradient.mock.calls.length).toBe(backdropRefreshesBefore);
+    // Backdrop stays cached across minor elapsed increments and small vertical dodges.
+    const backdropRefreshesBefore = offscreenCtx.drawImage.mock.calls.length;
+    const gradientCreationsBefore = offscreenCtx.createLinearGradient.mock.calls.length;
+    renderer.render({
+      ...frame,
+      elapsed: 10.05,
+      time: 10.05,
+      player: { ...frame.player!, position: new Vector(150, 312) },
+    });
+    expect(offscreenCtx.drawImage.mock.calls.length).toBe(backdropRefreshesBefore);
 
-    // Backdrop refreshes once time drift crosses threshold.
-    renderer.render({ ...frame, elapsed: 10.25, time: 10.25 });
-    expect(offscreenCtx.createLinearGradient.mock.calls.length).toBe(
-      backdropRefreshesBefore + 1,
-    );
+    // Backdrop refreshes once time drift crosses threshold without recreating base linear gradient.
+    renderer.render({ ...frame, elapsed: 10.3, time: 10.3 });
+    expect(offscreenCtx.drawImage.mock.calls.length).toBeGreaterThan(backdropRefreshesBefore);
+    expect(offscreenCtx.createLinearGradient.mock.calls.length).toBe(gradientCreationsBefore);
 
     renderer.dispose();
   });

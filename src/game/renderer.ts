@@ -25,8 +25,8 @@ const SPARK_ALPHA_BUCKETS = 4;
 const WIRE_ALPHA_BUCKETS = 5;
 const GLOW_SPRITE_SIZE = 48;
 const PROJECTILE_SPRITE_SIZE = 40;
-const BACKDROP_TIME_EPSILON = 0.16;
-const BACKDROP_PARALLAX_EPSILON = 2.5;
+const BACKDROP_TIME_EPSILON = 0.22;
+const BACKDROP_PARALLAX_EPSILON = 20;
 
 interface LineBatch {
   color: string;
@@ -68,6 +68,9 @@ function hexToRgb(color: string): readonly [number, number, number] | null {
 export class GameRenderer {
   private bgGradient: CanvasGradient | null = null;
   private bgGradientHeight = -1;
+  private baseGradientCanvas: HTMLCanvasElement | null = null;
+  private baseGradientWidth = 0;
+  private baseGradientHeight = 0;
   private backdropCanvas: HTMLCanvasElement | null = null;
   private backdropCtx: CanvasRenderingContext2D | null = null;
   private backdropWidth = 0;
@@ -99,6 +102,9 @@ export class GameRenderer {
   public dispose(): void {
     this.bgGradient = null;
     this.bgGradientHeight = -1;
+    this.baseGradientCanvas = null;
+    this.baseGradientWidth = 0;
+    this.baseGradientHeight = 0;
     this.backdropCanvas = null;
     this.backdropCtx = null;
     this.backdropWidth = 0;
@@ -280,6 +286,38 @@ export class GameRenderer {
     return offscreen;
   }
 
+  private getBaseGradientCanvas(
+    width: number,
+    height: number,
+    worldHeight: number,
+    scale: number,
+  ): HTMLCanvasElement | null {
+    if (
+      this.baseGradientCanvas &&
+      this.baseGradientWidth === width &&
+      this.baseGradientHeight === height
+    ) {
+      return this.baseGradientCanvas;
+    }
+    const offscreen = createOffscreenCanvas(width, height);
+    const offCtx =
+      offscreen?.getContext("2d", { alpha: false }) ?? offscreen?.getContext("2d") ?? null;
+    if (!offscreen || !offCtx) {
+      return null;
+    }
+    offCtx.setTransform(scale, 0, 0, scale, 0, 0);
+    const gradient = offCtx.createLinearGradient(0, 0, WORLD_WIDTH, worldHeight);
+    gradient.addColorStop(0, "#050d1b");
+    gradient.addColorStop(0.55, "#030914");
+    gradient.addColorStop(1, "#090713");
+    offCtx.fillStyle = gradient;
+    offCtx.fillRect(0, 0, WORLD_WIDTH, worldHeight);
+    this.baseGradientCanvas = offscreen;
+    this.baseGradientWidth = width;
+    this.baseGradientHeight = height;
+    return offscreen;
+  }
+
   private renderBackdropLayer(
     nebulas: readonly Nebula[],
     worldHeight: number,
@@ -327,13 +365,25 @@ export class GameRenderer {
         this.backdropCachedNebulas = nebulas;
 
         const offCtx = this.backdropCtx;
-        offCtx.setTransform(scale, 0, 0, scale, 0, 0);
-        const gradient = offCtx.createLinearGradient(0, 0, WORLD_WIDTH, worldHeight);
-        gradient.addColorStop(0, "#050d1b");
-        gradient.addColorStop(0.55, "#030914");
-        gradient.addColorStop(1, "#090713");
-        offCtx.fillStyle = gradient;
-        offCtx.fillRect(0, 0, WORLD_WIDTH, worldHeight);
+        const baseGradient = this.getBaseGradientCanvas(
+          targetWidth,
+          targetHeight,
+          worldHeight,
+          scale,
+        );
+        if (baseGradient) {
+          offCtx.setTransform(1, 0, 0, 1, 0, 0);
+          offCtx.drawImage(baseGradient, 0, 0);
+          offCtx.setTransform(scale, 0, 0, scale, 0, 0);
+        } else {
+          offCtx.setTransform(scale, 0, 0, scale, 0, 0);
+          const gradient = offCtx.createLinearGradient(0, 0, WORLD_WIDTH, worldHeight);
+          gradient.addColorStop(0, "#050d1b");
+          gradient.addColorStop(0.55, "#030914");
+          gradient.addColorStop(1, "#090713");
+          offCtx.fillStyle = gradient;
+          offCtx.fillRect(0, 0, WORLD_WIDTH, worldHeight);
+        }
         this.drawNebulasTo(offCtx, nebulas, worldHeight, backgroundTime, playerParallaxY);
         this.drawMoonArcsTo(offCtx, worldHeight, backgroundTime);
       }
