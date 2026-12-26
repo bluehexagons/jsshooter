@@ -4,13 +4,15 @@ import {
   weaponMaxDurability,
   WORLD_WIDTH,
 } from "./config";
-import { wireFragmentOpacity } from "./destruction";
-import { effectOpacity, type ParticleKind, wrappedParallaxX } from "./effects";
+import { type WireFragment, wireFragmentOpacity } from "./destruction";
+import { type EffectParticle, effectOpacity, wrappedParallaxX } from "./effects";
 import { ENEMIES } from "./enemies";
 import type {
   BackdropDebris,
   Enemy,
+  Nebula,
   Player,
+  Projectile,
   RenderFrameState,
   Star,
   WeaponMount,
@@ -18,49 +20,114 @@ import type {
 import { clamp, type Point } from "./vector";
 import { pulseClipSize, pulseReloadTime, shellAngles, weaponCooldown } from "./weapons";
 
+const TWO_PI = Math.PI * 2;
+const SPARK_ALPHA_BUCKETS = 4;
+const WIRE_ALPHA_BUCKETS = 5;
+const GLOW_SPRITE_SIZE = 48;
+const PROJECTILE_SPRITE_SIZE = 40;
+const BACKDROP_TIME_EPSILON = 0.16;
+const BACKDROP_PARALLAX_EPSILON = 2.5;
+
+interface LineBatch {
+  color: string;
+  alpha: number;
+  lineWidth: number;
+  coords: number[];
+}
+
+interface ColorBatch<T> {
+  color: string;
+  items: T[];
+}
+
+function createOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return null;
+  }
+  const element = document.createElement("canvas");
+  if (!element || typeof element.getContext !== "function") {
+    return null;
+  }
+  element.width = width;
+  element.height = height;
+  return element;
+}
+
+function hexToRgb(color: string): readonly [number, number, number] | null {
+  if (color.length === 7 && color[0] === "#") {
+    const r = Number.parseInt(color.slice(1, 3), 16);
+    const g = Number.parseInt(color.slice(3, 5), 16);
+    const b = Number.parseInt(color.slice(5, 7), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return [r, g, b];
+    }
+  }
+  return null;
+}
+
 export class GameRenderer {
+  private bgGradient: CanvasGradient | null = null;
+  private bgGradientHeight = -1;
+  private backdropCanvas: HTMLCanvasElement | null = null;
+  private backdropCtx: CanvasRenderingContext2D | null = null;
+  private backdropWidth = 0;
+  private backdropHeight = 0;
+  private backdropWorldHeight = -1;
+  private backdropCachedTime = Number.NEGATIVE_INFINITY;
+  private backdropCachedParallax = Number.NEGATIVE_INFINITY;
+  private backdropCachedNebulas: readonly Nebula[] | null = null;
+  private backdropDisabled = false;
+  private readonly nebulaSprites = new Map<Nebula, HTMLCanvasElement | null>();
+  private readonly glowSprites = new Map<string, HTMLCanvasElement | null>();
+  private readonly projectileSprites = new Map<string, HTMLCanvasElement | null>();
+  private cachedStarsRef: readonly Star[] | null = null;
+  private farStars: Star[] = [];
+  private nearStars: Star[] = [];
+  private readonly smokeParticles: EffectParticle[] = [];
+  private readonly glowParticles: EffectParticle[] = [];
+  private readonly sparkParticles: EffectParticle[] = [];
+  private readonly ringParticles: EffectParticle[] = [];
+  private readonly beamBatches = new Map<string, ColorBatch<Projectile>>();
+  private readonly sparkBatches = new Map<string, LineBatch>();
+  private readonly wireBatches = new Map<string, LineBatch>();
+
   public constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly context: CanvasRenderingContext2D,
   ) {}
 
+  public dispose(): void {
+    this.bgGradient = null;
+    this.bgGradientHeight = -1;
+    this.backdropCanvas = null;
+    this.backdropCtx = null;
+    this.backdropWidth = 0;
+    this.backdropHeight = 0;
+    this.backdropWorldHeight = -1;
+    this.backdropCachedNebulas = null;
+    this.nebulaSprites.clear();
+    this.glowSprites.clear();
+    this.projectileSprites.clear();
+    this.cachedStarsRef = null;
+    this.farStars = [];
+    this.nearStars = [];
+    this.beamBatches.clear();
+    this.sparkBatches.clear();
+    this.wireBatches.clear();
+  }
+
   public render(frame: RenderFrameState): void {
+    if (this.canvas.width <= 0 || this.canvas.height <= 0) {
+      return;
+    }
     const context = this.context;
     const scale = this.canvas.width / WORLD_WIDTH;
     context.setTransform(scale, 0, 0, scale, 0, 0);
-    context.clearRect(0, 0, WORLD_WIDTH, frame.worldHeight);
-    this.renderBackground(frame);
-    this.renderParticles(frame, ["smoke", "glow"]);
 
-    for (const projectile of frame.projectiles) {
-      context.shadowColor = projectile.color;
-      context.shadowBlur = projectile.friendly ? 12 : 8;
-      if (projectile.beamLength > 0) {
-        const speed = projectile.velocity.length;
-        const scaleTrail = speed > 0 ? projectile.beamLength / speed : 0;
-        context.beginPath();
-        context.moveTo(projectile.position.x, projectile.position.y);
-        context.lineTo(
-          projectile.position.x - projectile.velocity.x * scaleTrail,
-          projectile.position.y - projectile.velocity.y * scaleTrail,
-        );
-        context.strokeStyle = projectile.color;
-        context.lineWidth = projectile.radius;
-        context.stroke();
-      } else {
-        context.beginPath();
-        context.arc(
-          projectile.position.x,
-          projectile.position.y,
-          projectile.radius,
-          0,
-          Math.PI * 2,
-        );
-        context.fillStyle = projectile.color;
-        context.fill();
-      }
-    }
-    context.shadowBlur = 0;
+    this.partitionParticles(frame.particles);
+    this.renderBackground(frame);
+    this.renderSmokeAndGlowParticles();
+    this.renderProjectiles(frame.projectiles);
 
     for (const enemy of frame.enemies) {
       this.renderEnemy(enemy);
@@ -68,8 +135,8 @@ export class GameRenderer {
     if (frame.player && (frame.state === "playing" || frame.state === "paused")) {
       this.renderPlayer(frame.player, frame.aim, frame.elapsed);
     }
-    this.renderWireFragments(frame);
-    this.renderParticles(frame, ["spark", "ring"]);
+    this.renderWireFragments(frame.wireFragments);
+    this.renderSparkAndRingParticles();
 
     if (frame.screenFlash > 0) {
       context.fillStyle = `rgba(255, 55, 88, ${frame.screenFlash * 0.17})`;
@@ -77,20 +144,238 @@ export class GameRenderer {
     }
   }
 
-  private renderBackground(frame: RenderFrameState): void {
-    const context = this.context;
-    const backgroundTime = frame.player ? frame.elapsed : frame.time;
-    const playerParallaxY = frame.player
-      ? frame.player.position.y - frame.worldHeight / 2
-      : 0;
-    const gradient = context.createLinearGradient(0, 0, WORLD_WIDTH, frame.worldHeight);
-    gradient.addColorStop(0, "#050d1b");
-    gradient.addColorStop(0.55, "#030914");
-    gradient.addColorStop(1, "#090713");
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, WORLD_WIDTH, frame.worldHeight);
+  private partitionParticles(particles: readonly EffectParticle[]): void {
+    this.smokeParticles.length = 0;
+    this.glowParticles.length = 0;
+    this.sparkParticles.length = 0;
+    this.ringParticles.length = 0;
+    for (const particle of particles) {
+      switch (particle.kind) {
+        case "smoke":
+          this.smokeParticles.push(particle);
+          break;
+        case "glow":
+          this.glowParticles.push(particle);
+          break;
+        case "spark":
+          this.sparkParticles.push(particle);
+          break;
+        case "ring":
+          this.ringParticles.push(particle);
+          break;
+      }
+    }
+  }
 
-    for (const nebula of frame.nebulas) {
+  private ensureStarPartitions(stars: readonly Star[]): void {
+    if (this.cachedStarsRef === stars) {
+      return;
+    }
+    this.cachedStarsRef = stars;
+    this.farStars = [];
+    this.nearStars = [];
+    for (const star of stars) {
+      if (star.depth < 0.55) {
+        this.farStars.push(star);
+      } else {
+        this.nearStars.push(star);
+      }
+    }
+  }
+
+  private getBackgroundGradient(worldHeight: number): CanvasGradient {
+    if (this.bgGradient === null || Math.abs(worldHeight - this.bgGradientHeight) > 0.5) {
+      const gradient = this.context.createLinearGradient(0, 0, WORLD_WIDTH, worldHeight);
+      gradient.addColorStop(0, "#050d1b");
+      gradient.addColorStop(0.55, "#030914");
+      gradient.addColorStop(1, "#090713");
+      this.bgGradient = gradient;
+      this.bgGradientHeight = worldHeight;
+    }
+    return this.bgGradient;
+  }
+
+  private getNebulaSprite(nebula: Nebula): HTMLCanvasElement | null {
+    if (this.nebulaSprites.has(nebula)) {
+      return this.nebulaSprites.get(nebula) ?? null;
+    }
+    const size = Math.max(64, Math.ceil(nebula.radius));
+    const offscreen = createOffscreenCanvas(size, size);
+    const offCtx = offscreen?.getContext("2d");
+    if (!offscreen || !offCtx) {
+      this.nebulaSprites.set(nebula, null);
+      return null;
+    }
+    const half = size / 2;
+    const haze = offCtx.createRadialGradient(half, half, 0, half, half, half);
+    haze.addColorStop(0, `rgba(${nebula.color}, ${0.08 + nebula.depth * 0.08})`);
+    haze.addColorStop(0.45, `rgba(${nebula.color}, 0.035)`);
+    haze.addColorStop(1, `rgba(${nebula.color}, 0)`);
+    offCtx.fillStyle = haze;
+    offCtx.fillRect(0, 0, size, size);
+    this.nebulaSprites.set(nebula, offscreen);
+    return offscreen;
+  }
+
+  private getGlowSprite(color: string): HTMLCanvasElement | null {
+    if (this.glowSprites.has(color)) {
+      return this.glowSprites.get(color) ?? null;
+    }
+    const offscreen = createOffscreenCanvas(GLOW_SPRITE_SIZE, GLOW_SPRITE_SIZE);
+    const offCtx = offscreen?.getContext("2d");
+    if (!offscreen || !offCtx) {
+      this.glowSprites.set(color, null);
+      return null;
+    }
+    const half = GLOW_SPRITE_SIZE / 2;
+    const rgb = hexToRgb(color);
+    const gradient = offCtx.createRadialGradient(half, half, 0, half, half, half);
+    if (rgb) {
+      const [r, g, b] = rgb;
+      gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
+      gradient.addColorStop(0.32, `rgba(${r}, ${g}, ${b}, 0.72)`);
+      gradient.addColorStop(0.62, `rgba(${r}, ${g}, ${b}, 0.22)`);
+      gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    } else {
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+    }
+    offCtx.fillStyle = gradient;
+    offCtx.fillRect(0, 0, GLOW_SPRITE_SIZE, GLOW_SPRITE_SIZE);
+    this.glowSprites.set(color, offscreen);
+    return offscreen;
+  }
+
+  private getProjectileSprite(color: string, friendly: boolean): HTMLCanvasElement | null {
+    const key = `${friendly ? "f" : "e"}:${color}`;
+    if (this.projectileSprites.has(key)) {
+      return this.projectileSprites.get(key) ?? null;
+    }
+    const offscreen = createOffscreenCanvas(PROJECTILE_SPRITE_SIZE, PROJECTILE_SPRITE_SIZE);
+    const offCtx = offscreen?.getContext("2d");
+    if (!offscreen || !offCtx) {
+      this.projectileSprites.set(key, null);
+      return null;
+    }
+    const half = PROJECTILE_SPRITE_SIZE / 2;
+    const coreStop = friendly ? 0.34 : 0.4;
+    const rgb = hexToRgb(color);
+    const gradient = offCtx.createRadialGradient(half, half, 0, half, half, half);
+    if (rgb) {
+      const [r, g, b] = rgb;
+      gradient.addColorStop(0, "#ffffff");
+      gradient.addColorStop(coreStop * 0.55, `rgba(${r}, ${g}, ${b}, 1)`);
+      gradient.addColorStop(coreStop, `rgba(${r}, ${g}, ${b}, 0.96)`);
+      gradient.addColorStop(coreStop + 0.14, `rgba(${r}, ${g}, ${b}, 0.42)`);
+      gradient.addColorStop(0.72, `rgba(${r}, ${g}, ${b}, 0.12)`);
+      gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    } else {
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(coreStop, color);
+      gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+    }
+    offCtx.fillStyle = gradient;
+    offCtx.fillRect(0, 0, PROJECTILE_SPRITE_SIZE, PROJECTILE_SPRITE_SIZE);
+    this.projectileSprites.set(key, offscreen);
+    return offscreen;
+  }
+
+  private renderBackdropLayer(
+    nebulas: readonly Nebula[],
+    worldHeight: number,
+    backgroundTime: number,
+    playerParallaxY: number,
+    scale: number,
+  ): void {
+    const context = this.context;
+    const targetWidth = Math.max(1, this.canvas.width);
+    const targetHeight = Math.max(1, this.canvas.height);
+
+    if (!this.backdropDisabled && (!this.backdropCanvas || !this.backdropCtx)) {
+      const offscreen = createOffscreenCanvas(targetWidth, targetHeight);
+      const offCtx =
+        offscreen?.getContext("2d", { alpha: false }) ?? offscreen?.getContext("2d") ?? null;
+      if (offscreen && offCtx) {
+        this.backdropCanvas = offscreen;
+        this.backdropCtx = offCtx;
+        this.backdropWidth = targetWidth;
+        this.backdropHeight = targetHeight;
+      } else {
+        this.backdropDisabled = true;
+      }
+    }
+
+    if (this.backdropCanvas && this.backdropCtx) {
+      if (this.backdropWidth !== targetWidth || this.backdropHeight !== targetHeight) {
+        this.backdropCanvas.width = targetWidth;
+        this.backdropCanvas.height = targetHeight;
+        this.backdropWidth = targetWidth;
+        this.backdropHeight = targetHeight;
+        this.backdropWorldHeight = -1;
+      }
+
+      const needsRefresh =
+        Math.abs(worldHeight - this.backdropWorldHeight) > 0.5 ||
+        Math.abs(backgroundTime - this.backdropCachedTime) >= BACKDROP_TIME_EPSILON ||
+        Math.abs(playerParallaxY - this.backdropCachedParallax) >= BACKDROP_PARALLAX_EPSILON ||
+        this.backdropCachedNebulas !== nebulas;
+
+      if (needsRefresh) {
+        this.backdropWorldHeight = worldHeight;
+        this.backdropCachedTime = backgroundTime;
+        this.backdropCachedParallax = playerParallaxY;
+        this.backdropCachedNebulas = nebulas;
+
+        const offCtx = this.backdropCtx;
+        offCtx.setTransform(scale, 0, 0, scale, 0, 0);
+        const gradient = offCtx.createLinearGradient(0, 0, WORLD_WIDTH, worldHeight);
+        gradient.addColorStop(0, "#050d1b");
+        gradient.addColorStop(0.55, "#030914");
+        gradient.addColorStop(1, "#090713");
+        offCtx.fillStyle = gradient;
+        offCtx.fillRect(0, 0, WORLD_WIDTH, worldHeight);
+        this.drawNebulasTo(offCtx, nebulas, worldHeight, backgroundTime, playerParallaxY);
+        this.drawMoonArcsTo(offCtx, worldHeight, backgroundTime);
+      }
+
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.drawImage(this.backdropCanvas, 0, 0);
+      context.setTransform(scale, 0, 0, scale, 0, 0);
+      return;
+    }
+
+    context.fillStyle = this.getBackgroundGradient(worldHeight);
+    context.fillRect(0, 0, WORLD_WIDTH, worldHeight);
+    this.drawNebulasTo(context, nebulas, worldHeight, backgroundTime, playerParallaxY);
+    this.drawMoonArcsTo(context, worldHeight, backgroundTime);
+  }
+
+  private drawMoonArcsTo(
+    target: CanvasRenderingContext2D,
+    worldHeight: number,
+    backgroundTime: number,
+  ): void {
+    const moonX = wrappedParallaxX(980, backgroundTime, 3.2, WORLD_WIDTH, 190);
+    target.strokeStyle = "rgba(133, 117, 188, 0.075)";
+    target.lineWidth = 2;
+    target.beginPath();
+    target.arc(moonX, worldHeight * 0.2, 145, Math.PI * 0.72, Math.PI * 1.64);
+    target.stroke();
+    target.strokeStyle = "rgba(73, 128, 158, 0.045)";
+    target.lineWidth = 8;
+    target.beginPath();
+    target.arc(moonX + 8, worldHeight * 0.2, 128, Math.PI * 0.72, Math.PI * 1.64);
+    target.stroke();
+  }
+
+  private drawNebulasTo(
+    target: CanvasRenderingContext2D,
+    nebulas: readonly Nebula[],
+    worldHeight: number,
+    backgroundTime: number,
+    playerParallaxY: number,
+  ): void {
+    for (const nebula of nebulas) {
       const centerX = wrappedParallaxX(
         nebula.x,
         backgroundTime,
@@ -99,49 +384,61 @@ export class GameRenderer {
         nebula.radius,
       );
       const centerY =
-        nebula.yRatio * frame.worldHeight - playerParallaxY * nebula.depth * 0.08;
+        nebula.yRatio * worldHeight - playerParallaxY * nebula.depth * 0.08;
       const span = WORLD_WIDTH + nebula.radius * 2;
-      for (const copyX of [centerX - span, centerX, centerX + span]) {
+      const diameter = nebula.radius * 2;
+      const sprite = this.getNebulaSprite(nebula);
+      for (let offset = -1; offset <= 1; offset += 1) {
+        const copyX = centerX + offset * span;
         if (copyX + nebula.radius < 0 || copyX - nebula.radius > WORLD_WIDTH) {
           continue;
         }
-        const haze = context.createRadialGradient(
-          copyX,
-          centerY,
-          0,
-          copyX,
-          centerY,
-          nebula.radius,
-        );
-        haze.addColorStop(0, `rgba(${nebula.color}, ${0.08 + nebula.depth * 0.08})`);
-        haze.addColorStop(0.45, `rgba(${nebula.color}, 0.035)`);
-        haze.addColorStop(1, `rgba(${nebula.color}, 0)`);
-        context.fillStyle = haze;
-        context.fillRect(
-          copyX - nebula.radius,
-          centerY - nebula.radius,
-          nebula.radius * 2,
-          nebula.radius * 2,
-        );
+        if (sprite) {
+          target.drawImage(
+            sprite,
+            copyX - nebula.radius,
+            centerY - nebula.radius,
+            diameter,
+            diameter,
+          );
+        } else {
+          const haze = target.createRadialGradient(
+            copyX,
+            centerY,
+            0,
+            copyX,
+            centerY,
+            nebula.radius,
+          );
+          haze.addColorStop(0, `rgba(${nebula.color}, ${0.08 + nebula.depth * 0.08})`);
+          haze.addColorStop(0.45, `rgba(${nebula.color}, 0.035)`);
+          haze.addColorStop(1, `rgba(${nebula.color}, 0)`);
+          target.fillStyle = haze;
+          target.fillRect(copyX - nebula.radius, centerY - nebula.radius, diameter, diameter);
+        }
       }
     }
+  }
 
-    this.renderStarLayer(frame.stars, frame.state, backgroundTime, playerParallaxY, 0, 0.55);
+  private renderBackground(frame: RenderFrameState): void {
+    const context = this.context;
+    const scale = this.canvas.width / WORLD_WIDTH;
+    const backgroundTime = frame.player ? frame.elapsed : frame.time;
+    const playerParallaxY = frame.player
+      ? frame.player.position.y - frame.worldHeight / 2
+      : 0;
+
+    this.renderBackdropLayer(
+      frame.nebulas,
+      frame.worldHeight,
+      backgroundTime,
+      playerParallaxY,
+      scale,
+    );
+
+    this.ensureStarPartitions(frame.stars);
+    this.renderStarLayer(this.farStars, frame.state, backgroundTime, playerParallaxY);
     this.renderBackdropDebris(frame.backdropDebris, playerParallaxY);
-
-    const moonX = wrappedParallaxX(980, backgroundTime, 3.2, WORLD_WIDTH, 190);
-    context.save();
-    context.strokeStyle = "rgba(133, 117, 188, 0.075)";
-    context.lineWidth = 2;
-    context.beginPath();
-    context.arc(moonX, frame.worldHeight * 0.2, 145, Math.PI * 0.72, Math.PI * 1.64);
-    context.stroke();
-    context.strokeStyle = "rgba(73, 128, 158, 0.045)";
-    context.lineWidth = 8;
-    context.beginPath();
-    context.arc(moonX + 8, frame.worldHeight * 0.2, 128, Math.PI * 0.72, Math.PI * 1.64);
-    context.stroke();
-    context.restore();
 
     context.strokeStyle = "rgba(61, 227, 255, 0.055)";
     context.lineWidth = 1;
@@ -158,7 +455,7 @@ export class GameRenderer {
     }
     context.stroke();
 
-    this.renderStarLayer(frame.stars, frame.state, backgroundTime, playerParallaxY, 0.55, 1.01);
+    this.renderStarLayer(this.nearStars, frame.state, backgroundTime, playerParallaxY);
     context.globalAlpha = 1;
   }
 
@@ -167,18 +464,18 @@ export class GameRenderer {
     state: RenderFrameState["state"],
     time: number,
     playerParallaxY: number,
-    minimumDepth: number,
-    maximumDepth: number,
   ): void {
     const context = this.context;
     const motionStreaks = state === "playing" || state === "destroyed";
+    let lastColor = "";
     for (const star of stars) {
-      if (star.depth < minimumDepth || star.depth >= maximumDepth) {
-        continue;
-      }
       const twinkle = 0.78 + Math.sin(time * (0.7 + star.depth) + star.twinkle) * 0.22;
       context.globalAlpha = (0.16 + star.depth * 0.68) * twinkle;
-      context.fillStyle = star.depth > 0.75 ? "#9aefff" : "#b9c9da";
+      const color = star.depth > 0.75 ? "#9aefff" : "#b9c9da";
+      if (color !== lastColor) {
+        context.fillStyle = color;
+        lastColor = color;
+      }
       const y = star.y - playerParallaxY * star.depth * 0.025;
       const streak = motionStreaks ? 0.5 + star.depth * 3.5 : star.size;
       context.fillRect(star.x - streak, y, streak + star.size, star.size);
@@ -191,107 +488,326 @@ export class GameRenderer {
     playerParallaxY: number,
   ): void {
     const context = this.context;
+    context.strokeStyle = "#8191b8";
+    context.lineWidth = 1;
     for (const debris of backdropDebris) {
-      context.save();
-      context.translate(debris.x, debris.y - playerParallaxY * debris.depth * 0.045);
-      context.rotate(debris.rotation);
+      const cx = debris.x;
+      const cy = debris.y - playerParallaxY * debris.depth * 0.045;
+      const cosine = Math.cos(debris.rotation);
+      const sine = Math.sin(debris.rotation);
       context.globalAlpha = 0.025 + debris.depth * 0.065;
-      context.strokeStyle = "#8191b8";
-      context.lineWidth = 1;
-      this.tracePolygon(debris.vertices);
-      context.stroke();
       context.beginPath();
-      context.moveTo(-debris.size * 0.35, 0);
-      context.lineTo(debris.size * 0.45, 0);
+      const first = debris.vertices[0];
+      if (first) {
+        context.moveTo(
+          cx + first.x * cosine - first.y * sine,
+          cy + first.x * sine + first.y * cosine,
+        );
+        for (let index = 1; index < debris.vertices.length; index += 1) {
+          const point = debris.vertices[index];
+          if (point) {
+            context.lineTo(
+              cx + point.x * cosine - point.y * sine,
+              cy + point.x * sine + point.y * cosine,
+            );
+          }
+        }
+        context.closePath();
+      }
+      const leftX = -debris.size * 0.35;
+      const rightX = debris.size * 0.45;
+      context.moveTo(cx + leftX * cosine, cy + leftX * sine);
+      context.lineTo(cx + rightX * cosine, cy + rightX * sine);
       context.stroke();
-      context.restore();
-    }
-  }
-
-  private renderParticles(frame: RenderFrameState, kinds: readonly ParticleKind[]): void {
-    const context = this.context;
-    for (const particle of frame.particles) {
-      if (!kinds.includes(particle.kind)) {
-        continue;
-      }
-      const opacity = effectOpacity(particle);
-      if (opacity <= 0) {
-        continue;
-      }
-      context.save();
-      context.translate(particle.position.x, particle.position.y);
-      context.rotate(particle.rotation);
-      context.globalAlpha = opacity;
-      context.fillStyle = particle.color;
-      context.strokeStyle = particle.color;
-      if (particle.kind === "spark") {
-        const streak = Math.min(18, 3 + particle.velocity.length * 0.035);
-        context.shadowColor = particle.color;
-        context.shadowBlur = 5;
-        context.lineWidth = Math.max(1, particle.size);
-        context.beginPath();
-        context.moveTo(-streak, 0);
-        context.lineTo(particle.size, 0);
-        context.stroke();
-      } else if (particle.kind === "ring") {
-        context.lineWidth = Math.max(1, 3 * opacity);
-        context.beginPath();
-        context.arc(0, 0, particle.size, 0, Math.PI * 2);
-        context.stroke();
-      } else {
-        context.shadowColor = particle.color;
-        context.shadowBlur = particle.kind === "glow" ? particle.size * 1.2 : 0;
-        context.beginPath();
-        context.arc(0, 0, particle.size, 0, Math.PI * 2);
-        context.fill();
-      }
-      context.restore();
     }
     context.globalAlpha = 1;
-    context.shadowBlur = 0;
   }
 
-  private renderWireFragments(frame: RenderFrameState): void {
+  private renderProjectiles(projectiles: readonly Projectile[]): void {
+    if (projectiles.length === 0) {
+      return;
+    }
     const context = this.context;
-    for (const fragment of frame.wireFragments) {
+    for (const batch of this.beamBatches.values()) {
+      batch.items.length = 0;
+    }
+
+    for (const projectile of projectiles) {
+      if (projectile.beamLength > 0) {
+        const key = `${projectile.color}:${projectile.radius}`;
+        let batch = this.beamBatches.get(key);
+        if (!batch) {
+          batch = { color: projectile.color, items: [] };
+          this.beamBatches.set(key, batch);
+        }
+        batch.items.push(projectile);
+        continue;
+      }
+
+      const sprite = this.getProjectileSprite(projectile.color, projectile.friendly);
+      if (sprite) {
+        const scaleFactor = projectile.friendly ? 2.9 : 2.4;
+        const drawRadius = projectile.radius * scaleFactor;
+        context.drawImage(
+          sprite,
+          projectile.position.x - drawRadius,
+          projectile.position.y - drawRadius,
+          drawRadius * 2,
+          drawRadius * 2,
+        );
+      } else {
+        context.fillStyle = projectile.color;
+        context.beginPath();
+        context.arc(
+          projectile.position.x,
+          projectile.position.y,
+          projectile.radius,
+          0,
+          TWO_PI,
+        );
+        context.fill();
+      }
+    }
+
+    for (const batch of this.beamBatches.values()) {
+      if (batch.items.length === 0) {
+        continue;
+      }
+      const first = batch.items[0]!;
+      context.strokeStyle = batch.color;
+      context.beginPath();
+      for (const projectile of batch.items) {
+        const speed = Math.hypot(projectile.velocity.x, projectile.velocity.y);
+        const scaleTrail = speed > 0 ? projectile.beamLength / speed : 0;
+        context.moveTo(projectile.position.x, projectile.position.y);
+        context.lineTo(
+          projectile.position.x - projectile.velocity.x * scaleTrail,
+          projectile.position.y - projectile.velocity.y * scaleTrail,
+        );
+      }
+      context.globalAlpha = 0.28;
+      context.lineWidth = first.radius * 3.2;
+      context.stroke();
+      context.globalAlpha = 1;
+      context.lineWidth = first.radius;
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+  }
+
+  private renderSmokeAndGlowParticles(): void {
+    const context = this.context;
+
+    let lastSmokeColor = "";
+    for (const particle of this.smokeParticles) {
+      const opacity = effectOpacity(particle);
+      if (opacity <= 0 || particle.size <= 0) {
+        continue;
+      }
+      if (particle.color !== lastSmokeColor) {
+        context.fillStyle = particle.color;
+        lastSmokeColor = particle.color;
+      }
+      context.globalAlpha = opacity;
+      context.beginPath();
+      context.arc(particle.position.x, particle.position.y, particle.size, 0, TWO_PI);
+      context.fill();
+    }
+
+    for (const particle of this.glowParticles) {
+      const opacity = effectOpacity(particle);
+      if (opacity <= 0 || particle.size <= 0) {
+        continue;
+      }
+      context.globalAlpha = opacity;
+      const sprite = this.getGlowSprite(particle.color);
+      if (sprite) {
+        const drawRadius = particle.size * 2.1;
+        context.drawImage(
+          sprite,
+          particle.position.x - drawRadius,
+          particle.position.y - drawRadius,
+          drawRadius * 2,
+          drawRadius * 2,
+        );
+      } else {
+        context.fillStyle = particle.color;
+        context.beginPath();
+        context.arc(particle.position.x, particle.position.y, particle.size, 0, TWO_PI);
+        context.fill();
+      }
+    }
+    context.globalAlpha = 1;
+  }
+
+  private renderSparkAndRingParticles(): void {
+    const context = this.context;
+
+    if (this.sparkParticles.length > 0) {
+      for (const batch of this.sparkBatches.values()) {
+        batch.coords.length = 0;
+      }
+      for (const particle of this.sparkParticles) {
+        const opacity = effectOpacity(particle);
+        if (opacity <= 0) {
+          continue;
+        }
+        const bucketIndex = Math.min(
+          SPARK_ALPHA_BUCKETS - 1,
+          Math.floor(opacity * SPARK_ALPHA_BUCKETS),
+        );
+        const bucketAlpha = (bucketIndex + 0.65) / SPARK_ALPHA_BUCKETS;
+        const key = `${particle.color}:${bucketIndex}`;
+        let batch = this.sparkBatches.get(key);
+        if (!batch) {
+          batch = {
+            color: particle.color,
+            alpha: Math.min(1, bucketAlpha),
+            lineWidth: 1.6,
+            coords: [],
+          };
+          this.sparkBatches.set(key, batch);
+        }
+        const speed = Math.hypot(particle.velocity.x, particle.velocity.y);
+        const streak = Math.min(18, 3 + speed * 0.035);
+        const cosine = Math.cos(particle.rotation);
+        const sine = Math.sin(particle.rotation);
+        batch.coords.push(
+          particle.position.x - streak * cosine,
+          particle.position.y - streak * sine,
+          particle.position.x + particle.size * cosine,
+          particle.position.y + particle.size * sine,
+        );
+      }
+
+      for (const batch of this.sparkBatches.values()) {
+        const coords = batch.coords;
+        if (coords.length === 0) {
+          continue;
+        }
+        context.strokeStyle = batch.color;
+        context.beginPath();
+        for (let index = 0; index < coords.length; index += 4) {
+          context.moveTo(coords[index]!, coords[index + 1]!);
+          context.lineTo(coords[index + 2]!, coords[index + 3]!);
+        }
+        context.globalAlpha = batch.alpha * 0.28;
+        context.lineWidth = batch.lineWidth + 3.6;
+        context.stroke();
+        context.globalAlpha = batch.alpha;
+        context.lineWidth = batch.lineWidth;
+        context.stroke();
+      }
+    }
+
+    let lastRingColor = "";
+    for (const particle of this.ringParticles) {
+      const opacity = effectOpacity(particle);
+      if (opacity <= 0 || particle.size <= 0) {
+        continue;
+      }
+      if (particle.color !== lastRingColor) {
+        context.strokeStyle = particle.color;
+        lastRingColor = particle.color;
+      }
+      context.globalAlpha = opacity;
+      context.lineWidth = Math.max(1, 3 * opacity);
+      context.beginPath();
+      context.arc(particle.position.x, particle.position.y, particle.size, 0, TWO_PI);
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+  }
+
+  private renderWireFragments(fragments: readonly WireFragment[]): void {
+    if (fragments.length === 0) {
+      return;
+    }
+    const context = this.context;
+    for (const batch of this.wireBatches.values()) {
+      batch.coords.length = 0;
+    }
+
+    for (const fragment of fragments) {
       const opacity = wireFragmentOpacity(fragment);
       if (opacity <= 0) {
         continue;
       }
-      context.save();
-      context.translate(fragment.position.x, fragment.position.y);
-      context.rotate(fragment.rotation);
-      context.globalAlpha = opacity;
-      context.strokeStyle = fragment.color;
-      context.shadowColor = fragment.color;
-      context.shadowBlur = 4 + opacity * 7;
-      context.lineWidth = fragment.lineWidth;
+      const bucketIndex = Math.min(
+        WIRE_ALPHA_BUCKETS - 1,
+        Math.floor(opacity * WIRE_ALPHA_BUCKETS),
+      );
+      const bucketAlpha = Math.min(1, (bucketIndex + 0.65) / WIRE_ALPHA_BUCKETS);
+      const widthKey = Math.round(fragment.lineWidth * 2);
+      const key = `${fragment.color}:${bucketIndex}:${widthKey}`;
+      let batch = this.wireBatches.get(key);
+      if (!batch) {
+        batch = {
+          color: fragment.color,
+          alpha: bucketAlpha,
+          lineWidth: fragment.lineWidth,
+          coords: [],
+        };
+        this.wireBatches.set(key, batch);
+      }
+      const cosine = Math.cos(fragment.rotation);
+      const sine = Math.sin(fragment.rotation);
+      const px = fragment.position.x;
+      const py = fragment.position.y;
+      batch.coords.push(
+        px + fragment.start.x * cosine - fragment.start.y * sine,
+        py + fragment.start.x * sine + fragment.start.y * cosine,
+        px + fragment.end.x * cosine - fragment.end.y * sine,
+        py + fragment.end.x * sine + fragment.end.y * cosine,
+      );
+    }
+
+    for (const batch of this.wireBatches.values()) {
+      const coords = batch.coords;
+      if (coords.length === 0) {
+        continue;
+      }
+      context.strokeStyle = batch.color;
       context.beginPath();
-      context.moveTo(fragment.start.x, fragment.start.y);
-      context.lineTo(fragment.end.x, fragment.end.y);
+      for (let index = 0; index < coords.length; index += 4) {
+        context.moveTo(coords[index]!, coords[index + 1]!);
+        context.lineTo(coords[index + 2]!, coords[index + 3]!);
+      }
+      context.globalAlpha = batch.alpha * 0.24;
+      context.lineWidth = batch.lineWidth + 4.4;
       context.stroke();
-      context.restore();
+      context.globalAlpha = batch.alpha;
+      context.lineWidth = batch.lineWidth;
+      context.stroke();
     }
     context.globalAlpha = 1;
-    context.shadowBlur = 0;
+  }
+
+  private strokeNeonPath(baseWidth: number, baseAlpha: number, glowSpread: number): void {
+    const context = this.context;
+    context.globalAlpha = baseAlpha * 0.24;
+    context.lineWidth = baseWidth + glowSpread * 0.65;
+    context.stroke();
+    context.globalAlpha = baseAlpha;
+    context.lineWidth = baseWidth;
+    context.stroke();
   }
 
   private renderPlayer(player: Player, aim: Point, animationTime: number): void {
     const context = this.context;
     const blinking = player.invulnerable > 0 && Math.floor(animationTime * 14) % 2 === 0;
+    const alpha = blinking ? 0.42 : 1;
+
     context.save();
     context.translate(player.position.x, player.position.y);
     context.rotate(player.angle);
-    context.globalAlpha = blinking ? 0.42 : 1;
+    context.globalAlpha = alpha;
     context.strokeStyle = "#3de3ff";
     context.fillStyle = "rgba(61, 227, 255, 0.08)";
-    context.shadowColor = "#3de3ff";
-    context.shadowBlur = 15;
-    context.lineWidth = 2;
     this.tracePolygon(player.ship.shape);
     context.fill();
-    context.stroke();
-    this.traceSegments(player.ship.details);
+    this.appendSegments(player.ship.details);
+    this.strokeNeonPath(2, alpha, 7.5);
 
     const flameFlicker = 0.5 + 0.5 * Math.sin(animationTime * 48 + player.position.x * 0.13);
     context.beginPath();
@@ -299,7 +815,7 @@ export class GameRenderer {
     context.lineTo(player.tailX - 10 - flameFlicker * 8, 0);
     context.lineTo(player.tailX, 4);
     context.strokeStyle = "#70f0b1";
-    context.stroke();
+    this.strokeNeonPath(2, alpha, 5.5);
     context.restore();
 
     for (const mount of player.weapons) {
@@ -316,7 +832,7 @@ export class GameRenderer {
     context.setLineDash([]);
 
     context.beginPath();
-    context.arc(aim.x, aim.y, 9, 0, Math.PI * 2);
+    context.arc(aim.x, aim.y, 9, 0, TWO_PI);
     context.moveTo(aim.x - 14, aim.y);
     context.lineTo(aim.x - 5, aim.y);
     context.moveTo(aim.x + 5, aim.y);
@@ -334,7 +850,6 @@ export class GameRenderer {
     const blinking = mount.hitFlash > 0 && Math.floor(time * 18) % 2 === 0;
 
     if (definition.movement) {
-      context.save();
       context.strokeStyle = `${definition.color}2e`;
       context.lineWidth = 1;
       context.setLineDash([3, 6]);
@@ -342,7 +857,7 @@ export class GameRenderer {
       context.moveTo(player.position.x, player.position.y);
       context.lineTo(position.x, position.y);
       context.stroke();
-      context.restore();
+      context.setLineDash([]);
     }
 
     context.save();
@@ -353,13 +868,10 @@ export class GameRenderer {
     context.translate(-recoilOffset, 0);
     context.strokeStyle = blinking ? "#ffffff" : definition.color;
     context.fillStyle = `${definition.color}18`;
-    context.shadowColor = definition.color;
-    context.shadowBlur = blinking ? 18 : 9;
-    context.lineWidth = 1.7;
     this.tracePolygon(definition.shape);
     context.fill();
-    context.stroke();
-    this.traceSegments(definition.details);
+    this.appendSegments(definition.details);
+    this.strokeNeonPath(1.7, 1, blinking ? 8 : 5.2);
     this.renderWeaponMechanism(mount, definition);
     this.renderMuzzleFlash(mount, definition);
     context.restore();
@@ -425,7 +937,7 @@ export class GameRenderer {
         context.lineWidth = 3.5;
         context.stroke();
         context.beginPath();
-        context.arc(4, 0, 3 + visibleCharge * 4, 0, Math.PI * 2);
+        context.arc(4, 0, 3 + visibleCharge * 4, 0, TWO_PI);
         context.lineWidth = 1;
         context.stroke();
         break;
@@ -434,16 +946,27 @@ export class GameRenderer {
         const barrelCount = 5 + mount.level * 2;
         const activeBarrel =
           ((Math.floor(mount.phase) - 1) % barrelCount + barrelCount) % barrelCount;
+        context.globalAlpha = 0.4;
+        context.lineWidth = 1;
+        context.beginPath();
+        let activeAngle = 0;
         for (let barrel = 0; barrel < barrelCount; barrel += 1) {
           const arc = barrelCount === 1 ? 0 : barrel / (barrelCount - 1) - 0.5;
           const angle = (arc * (140 * Math.PI)) / 180;
-          context.globalAlpha = barrel === activeBarrel ? 1 : 0.4;
-          context.lineWidth = barrel === activeBarrel ? 2.5 : 1;
-          context.beginPath();
-          context.moveTo(-2, 0);
-          context.lineTo(Math.cos(angle) * 15, Math.sin(angle) * 15);
-          context.stroke();
+          if (barrel === activeBarrel) {
+            activeAngle = angle;
+          } else {
+            context.moveTo(-2, 0);
+            context.lineTo(Math.cos(angle) * 15, Math.sin(angle) * 15);
+          }
         }
+        context.stroke();
+        context.globalAlpha = 1;
+        context.lineWidth = 2.5;
+        context.beginPath();
+        context.moveTo(-2, 0);
+        context.lineTo(Math.cos(activeAngle) * 15, Math.sin(activeAngle) * 15);
+        context.stroke();
         break;
       }
       case "laser": {
@@ -452,7 +975,7 @@ export class GameRenderer {
         context.globalAlpha = 0.25 + capacitor * 0.65;
         context.fillRect(-9, -3, 17 * capacitor, 6);
         context.beginPath();
-        context.arc(4, 0, 4 + capacitor * 3, 0, Math.PI * 2);
+        context.arc(4, 0, 4 + capacitor * 3, 0, TWO_PI);
         context.lineWidth = 1 + capacitor * 1.5;
         context.stroke();
         break;
@@ -476,7 +999,7 @@ export class GameRenderer {
         context.lineTo(-9, 10 + wingFlex);
         context.stroke();
         context.beginPath();
-        context.arc(7, 0, 2.5 + mount.feedback.activity, 0, Math.PI * 2);
+        context.arc(7, 0, 2.5 + mount.feedback.activity, 0, TWO_PI);
         context.fillStyle = definition.color;
         context.globalAlpha = 0.45 + mount.feedback.activity * 0.5;
         context.fill();
@@ -516,7 +1039,7 @@ export class GameRenderer {
       case "flak": {
         const chamberRadius = 4 + mount.feedback.activity * 4;
         context.beginPath();
-        context.arc(1, 0, chamberRadius, 0, Math.PI * 2);
+        context.arc(1, 0, chamberRadius, 0, TWO_PI);
         context.lineWidth = 1 + mount.feedback.activity * 1.5;
         context.stroke();
         break;
@@ -567,32 +1090,28 @@ export class GameRenderer {
   private renderEnemy(enemy: Enemy): void {
     const context = this.context;
     const definition = ENEMIES[enemy.kind];
+    const isBoss = enemy.kind === "boss";
     const color = enemy.hitFlash > 0 ? "#fff4f6" : definition.color;
     context.save();
     context.translate(enemy.position.x, enemy.position.y);
     context.rotate(enemy.kind === "eagle" ? enemy.velocity.angle : Math.PI);
     context.strokeStyle = color;
-    context.fillStyle =
-      enemy.kind === "boss"
-        ? "rgba(255, 199, 102, 0.06)"
-        : "rgba(255, 92, 117, 0.055)";
-    context.shadowColor = color;
-    context.shadowBlur = enemy.kind === "boss" ? 20 : 9;
-    context.lineWidth = enemy.kind === "boss" ? 2.5 : 1.5;
+    context.fillStyle = isBoss
+      ? "rgba(255, 199, 102, 0.06)"
+      : "rgba(255, 92, 117, 0.055)";
 
     this.tracePolygon(definition.shape);
     context.fill();
-    context.stroke();
-    this.traceSegments(definition.details);
-    if (enemy.kind === "boss") {
-      context.rotate(-enemy.age * 0.7);
-      context.beginPath();
-      context.arc(0, 0, enemy.radius * 0.55, 0, Math.PI * 2);
-      context.stroke();
+    this.appendSegments(definition.details);
+    if (isBoss) {
+      const ringRadius = enemy.radius * 0.55;
+      context.moveTo(ringRadius, 0);
+      context.arc(0, 0, ringRadius, 0, TWO_PI);
     }
+    this.strokeNeonPath(isBoss ? 2.5 : 1.5, 1, isBoss ? 10 : 5.2);
     context.restore();
 
-    if (enemy.kind === "boss") {
+    if (isBoss) {
       const width = 300;
       const ratio = clamp(enemy.health / enemy.maxHealth, 0, 1);
       context.fillStyle = "rgba(255,255,255,0.09)";
@@ -618,15 +1137,10 @@ export class GameRenderer {
     this.context.closePath();
   }
 
-  private traceSegments(segments: readonly (readonly [Point, Point])[]): void {
-    if (segments.length === 0) {
-      return;
-    }
-    this.context.beginPath();
+  private appendSegments(segments: readonly (readonly [Point, Point])[]): void {
     for (const [start, end] of segments) {
       this.context.moveTo(start.x, start.y);
       this.context.lineTo(end.x, end.y);
     }
-    this.context.stroke();
   }
 }

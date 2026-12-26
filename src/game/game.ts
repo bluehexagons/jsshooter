@@ -171,7 +171,7 @@ export class Game {
     private readonly canvas: HTMLCanvasElement,
     private readonly callbacks: GameCallbacks,
   ) {
-    const context = canvas.getContext("2d");
+    const context = canvas.getContext("2d", { alpha: false }) ?? canvas.getContext("2d");
     if (!context) {
       throw new Error("Canvas 2D is not supported by this browser.");
     }
@@ -231,6 +231,7 @@ export class Game {
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     window.removeEventListener("blur", this.handleWindowBlur);
     this.input.dispose();
+    this.renderer.dispose();
   }
 
   private readonly handleVisibilityChange = (): void => {

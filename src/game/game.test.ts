@@ -154,10 +154,10 @@ describe("Game lifecycle and state integrity", () => {
     expect(states.at(-1)).toBe("paused");
     expect(rafCallbacks.size).toBe(0);
 
-    const clearCallsBeforeResize = mockContext.clearRect.mock.calls.length;
+    const renderCallsBeforeResize = mockContext.setTransform.mock.calls.length;
     mockCanvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 600 });
     resizeCallback?.();
-    expect(mockContext.clearRect.mock.calls.length).toBe(clearCallsBeforeResize + 1);
+    expect(mockContext.setTransform.mock.calls.length).toBe(renderCallsBeforeResize + 1);
     expect(rafCallbacks.size).toBe(0);
 
     game.resume();
