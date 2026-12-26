@@ -1,0 +1,447 @@
+import type { ShipDefinition, ShipId, WeaponId } from "./game/config";
+import type { GameSnapshot, GameState, ShopItem } from "./game/types";
+
+export interface GameUiElements {
+  shipGrid: HTMLElement;
+  shipDescription: HTMLElement;
+  selectionOverlay: HTMLElement;
+  statusOverlay: HTMLElement;
+  statusKicker: HTMLElement;
+  statusTitle: HTMLElement;
+  statusCopy: HTMLElement;
+  launchButton: HTMLButtonElement;
+  resumeButton: HTMLButtonElement;
+  newFlightButton: HTMLButtonElement;
+  pauseButton: HTMLButtonElement;
+  pauseLabel: HTMLElement;
+  hangar: HTMLElement;
+  weaponGrid: HTMLElement;
+  repairButton: HTMLButtonElement;
+  quickActionValue: HTMLElement;
+  healthFill: HTMLElement;
+  healthValue: HTMLElement;
+  creditsValue: HTMLElement;
+  waveValue: HTMLElement;
+  scoreValue: HTMLElement;
+  timeValue: HTMLElement;
+}
+
+export interface GameActions {
+  readonly repairCost: number;
+  start(shipId: ShipId): void;
+  togglePause(): void;
+  resume(): void;
+  returnToMenu(): void;
+  repairShip(): boolean;
+  purchaseWeapon(id: WeaponId): boolean;
+  upgradeWeapon(id: WeaponId): boolean;
+  repairWeapon(id: WeaponId): boolean;
+  reloadWeapon(id: WeaponId): boolean;
+}
+
+interface WeaponCardRefs {
+  id: WeaponId;
+  shortcut: HTMLParagraphElement;
+  owned: HTMLParagraphElement;
+  integrity: HTMLParagraphElement;
+  ammo: HTMLParagraphElement;
+  primaryAction: HTMLButtonElement;
+  repairAction: HTMLButtonElement;
+  reloadAction: HTMLButtonElement;
+  installed: boolean;
+}
+
+interface HudCache {
+  healthWidth: string;
+  healthColor: string;
+  healthText: string;
+  credits: string;
+  wave: string;
+  score: string;
+  time: string;
+  quickAction: string;
+  repairText: string;
+  repairDisabled: boolean | null;
+  repairAffordable: boolean | null;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function formatTime(secondsTotal: number): string {
+  const safeSeconds = Math.max(0, Number.isFinite(secondsTotal) ? secondsTotal : 0);
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = Math.floor(safeSeconds % 60);
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+}
+
+function setTextIfChanged(element: HTMLElement, next: string): void {
+  if (element.textContent !== next) {
+    element.textContent = next;
+  }
+}
+
+export class GameUiController {
+  private currentSelectedShip: ShipId;
+  private currentState: GameState = "menu";
+  private actions: GameActions | undefined;
+  private renderedArmoryKey = "";
+  private readonly weaponCards = new Map<WeaponId, WeaponCardRefs>();
+  private readonly shipCards: HTMLButtonElement[] = [];
+  private readonly hudCache: HudCache = {
+    healthWidth: "",
+    healthColor: "",
+    healthText: "",
+    credits: "",
+    wave: "",
+    score: "",
+    time: "",
+    quickAction: "",
+    repairText: "",
+    repairDisabled: null,
+    repairAffordable: null,
+  };
+
+  public constructor(
+    private readonly elements: GameUiElements,
+    private readonly ships: readonly ShipDefinition[],
+    private readonly doc: Document = document,
+  ) {
+    this.currentSelectedShip = ships[0]?.id ?? "rounded";
+    for (const ship of ships) {
+      const card = this.createShipCard(ship);
+      this.shipCards.push(card);
+      this.elements.shipGrid.append(card);
+    }
+    this.selectShip(this.currentSelectedShip);
+
+    this.elements.launchButton.addEventListener("click", this.handleLaunchClick);
+    this.elements.pauseButton.addEventListener("click", this.handlePauseClick);
+    this.elements.resumeButton.addEventListener("click", this.handleResumeClick);
+    this.elements.newFlightButton.addEventListener("click", this.handleNewFlightClick);
+    this.elements.repairButton.addEventListener("click", this.handleRepairShipClick);
+  }
+
+  public get selectedShip(): ShipId {
+    return this.currentSelectedShip;
+  }
+
+  public attach(actions: GameActions): void {
+    this.actions = actions;
+  }
+
+  public dispose(): void {
+    this.elements.launchButton.removeEventListener("click", this.handleLaunchClick);
+    this.elements.pauseButton.removeEventListener("click", this.handlePauseClick);
+    this.elements.resumeButton.removeEventListener("click", this.handleResumeClick);
+    this.elements.newFlightButton.removeEventListener("click", this.handleNewFlightClick);
+    this.elements.repairButton.removeEventListener("click", this.handleRepairShipClick);
+    this.weaponCards.clear();
+    this.renderedArmoryKey = "";
+    this.actions = undefined;
+  }
+
+  public selectShip(id: ShipId): void {
+    const ship = this.ships.find((candidate) => candidate.id === id);
+    if (!ship) {
+      return;
+    }
+    this.currentSelectedShip = ship.id;
+    for (const card of this.shipCards) {
+      card.setAttribute("aria-pressed", String(card.dataset.shipId === ship.id));
+    }
+    this.elements.shipDescription.textContent = `${ship.description} Hull ${ship.hull} · Speed ${ship.speed} · ${ship.armory.length} compatible weapons.`;
+  }
+
+  public updateState(state: GameState, snapshot: GameSnapshot): void {
+    this.currentState = state;
+    this.elements.selectionOverlay.hidden = state !== "menu";
+    this.elements.statusOverlay.hidden = state !== "paused" && state !== "gameover";
+    this.elements.hangar.hidden = state !== "playing" && state !== "paused";
+    this.elements.pauseButton.disabled = state !== "playing" && state !== "paused";
+    setTextIfChanged(this.elements.pauseLabel, state === "paused" ? "Resume" : "Pause");
+
+    if (state === "menu") {
+      this.elements.selectionOverlay.scrollTop = 0;
+    } else if (state === "paused") {
+      this.elements.statusKicker.textContent = "Flight suspended";
+      this.elements.statusTitle.textContent = "Paused";
+      this.elements.statusCopy.textContent =
+        "The simulation is frozen. Tune your loadout or resume when ready.";
+      this.elements.resumeButton.textContent = "Resume";
+    } else if (state === "gameover") {
+      this.elements.statusKicker.textContent = "Signal lost";
+      this.elements.statusTitle.textContent = "Ship destroyed";
+      this.elements.statusCopy.textContent = `Score ${snapshot.score.toLocaleString()} · Best ${snapshot.highScore.toLocaleString()}. Ready another copy of this frame?`;
+      this.elements.resumeButton.textContent = "Fly again";
+      this.elements.resumeButton.focus?.({ preventScroll: true });
+    }
+  }
+
+  public updateSnapshot(
+    snapshot: GameSnapshot,
+    shop: readonly ShopItem[],
+    repairCost = this.actions?.repairCost ?? 0,
+  ): void {
+    const healthRatio = snapshot.maxHealth > 0 ? snapshot.health / snapshot.maxHealth : 0;
+    const healthWidth = `${Math.max(0, healthRatio) * 100}%`;
+    const healthColor = healthRatio < 0.3 ? "var(--red)" : "var(--green)";
+    const healthText = snapshot.maxHealth
+      ? `${Math.ceil(snapshot.health)}/${snapshot.maxHealth}`
+      : "—";
+    const creditsText = snapshot.credits.toLocaleString();
+    const waveText = snapshot.state === "menu" ? "—" : String(snapshot.wave).padStart(2, "0");
+    const scoreText = snapshot.score.toLocaleString();
+    const timeText = formatTime(snapshot.elapsed);
+    const quickActionText =
+      snapshot.quickAction === "upgrade" ? "buy / upgrade" : snapshot.quickAction;
+
+    const cache = this.hudCache;
+    if (cache.healthWidth !== healthWidth) {
+      cache.healthWidth = healthWidth;
+      this.elements.healthFill.style.width = healthWidth;
+    }
+    if (cache.healthColor !== healthColor) {
+      cache.healthColor = healthColor;
+      this.elements.healthFill.style.background = healthColor;
+    }
+    if (cache.healthText !== healthText) {
+      cache.healthText = healthText;
+      this.elements.healthValue.textContent = healthText;
+    }
+    if (cache.credits !== creditsText) {
+      cache.credits = creditsText;
+      this.elements.creditsValue.textContent = creditsText;
+    }
+    if (cache.wave !== waveText) {
+      cache.wave = waveText;
+      this.elements.waveValue.textContent = waveText;
+    }
+    if (cache.score !== scoreText) {
+      cache.score = scoreText;
+      this.elements.scoreValue.textContent = scoreText;
+    }
+    if (cache.time !== timeText) {
+      cache.time = timeText;
+      this.elements.timeValue.textContent = timeText;
+    }
+    if (cache.quickAction !== quickActionText) {
+      cache.quickAction = quickActionText;
+      this.elements.quickActionValue.textContent = quickActionText;
+    }
+
+    const repairText =
+      repairCost > 0 ? `Repair hull · ${repairCost} cr` : "Hull at full integrity";
+    const repairDisabled = repairCost <= 0 || snapshot.credits < repairCost;
+    const repairAffordable = repairCost > 0 && snapshot.credits >= repairCost;
+
+    if (cache.repairText !== repairText) {
+      cache.repairText = repairText;
+      this.elements.repairButton.textContent = repairText;
+    }
+    if (cache.repairDisabled !== repairDisabled) {
+      cache.repairDisabled = repairDisabled;
+      this.elements.repairButton.disabled = repairDisabled;
+    }
+    if (cache.repairAffordable !== repairAffordable) {
+      cache.repairAffordable = repairAffordable;
+      this.elements.repairButton.classList.toggle("affordable", repairAffordable);
+    }
+
+    this.syncShop(shop);
+  }
+
+  private readonly handleLaunchClick = (): void => {
+    this.actions?.start(this.currentSelectedShip);
+  };
+
+  private readonly handlePauseClick = (): void => {
+    this.actions?.togglePause();
+  };
+
+  private readonly handleResumeClick = (): void => {
+    if (this.currentState === "gameover") {
+      this.actions?.start(this.currentSelectedShip);
+    } else {
+      this.actions?.resume();
+    }
+  };
+
+  private readonly handleNewFlightClick = (): void => {
+    this.actions?.returnToMenu();
+  };
+
+  private readonly handleRepairShipClick = (): void => {
+    this.actions?.repairShip();
+  };
+
+  private createShipCard(ship: ShipDefinition): HTMLButtonElement {
+    const button = this.doc.createElement("button");
+    button.type = "button";
+    button.className = "ship-card";
+    button.dataset.shipId = ship.id;
+    button.setAttribute("aria-pressed", String(ship.id === this.currentSelectedShip));
+    button.setAttribute("aria-label", `${ship.name}, ${ship.role}`);
+
+    const svg = this.doc.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "-45 -35 90 70");
+    svg.setAttribute("aria-hidden", "true");
+    const polygon = this.doc.createElementNS(SVG_NS, "polygon");
+    polygon.setAttribute("points", ship.shape.map((point) => `${point.x},${point.y}`).join(" "));
+    polygon.setAttribute("fill", "rgba(61, 227, 255, 0.08)");
+    polygon.setAttribute("stroke", "currentColor");
+    polygon.setAttribute("stroke-width", "1.5");
+    svg.append(polygon);
+    for (const [start, end] of ship.details) {
+      const line = this.doc.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", String(start.x));
+      line.setAttribute("y1", String(start.y));
+      line.setAttribute("x2", String(end.x));
+      line.setAttribute("y2", String(end.y));
+      line.setAttribute("stroke", "currentColor");
+      line.setAttribute("stroke-width", "1");
+      line.setAttribute("opacity", "0.72");
+      svg.append(line);
+    }
+
+    const name = this.doc.createElement("strong");
+    name.textContent = ship.name;
+    const role = this.doc.createElement("span");
+    role.textContent = ship.role;
+    button.append(svg, name, role);
+    button.addEventListener("click", () => this.selectShip(ship.id));
+    return button;
+  }
+
+  private createWeaponCard(item: ShopItem): { element: HTMLElement; refs: WeaponCardRefs } {
+    const id = item.definition.id;
+    const card = this.doc.createElement("article");
+    card.className = "weapon-card";
+
+    const details = this.doc.createElement("div");
+    const title = this.doc.createElement("h3");
+    title.textContent = item.definition.name;
+    const copy = this.doc.createElement("p");
+    copy.textContent = item.definition.description;
+    const shortcut = this.doc.createElement("p");
+    shortcut.className = "weapon-shortcut";
+
+    const owned = this.doc.createElement("p");
+    owned.className = "owned";
+    owned.hidden = true;
+    const integrity = this.doc.createElement("p");
+    integrity.hidden = true;
+    const ammo = this.doc.createElement("p");
+    ammo.hidden = true;
+    details.append(title, copy, shortcut, owned, integrity, ammo);
+
+    const actions = this.doc.createElement("div");
+    actions.className = "weapon-actions";
+    const primaryAction = this.doc.createElement("button");
+    primaryAction.type = "button";
+    primaryAction.className = "weapon-action";
+
+    const repairAction = this.doc.createElement("button");
+    repairAction.type = "button";
+    repairAction.className = "weapon-action";
+    repairAction.hidden = true;
+
+    const reloadAction = this.doc.createElement("button");
+    reloadAction.type = "button";
+    reloadAction.className = "weapon-action";
+    reloadAction.hidden = true;
+
+    const refs: WeaponCardRefs = {
+      id,
+      shortcut,
+      owned,
+      integrity,
+      ammo,
+      primaryAction,
+      repairAction,
+      reloadAction,
+      installed: false,
+    };
+
+    primaryAction.addEventListener("click", () => {
+      if (refs.installed) {
+        this.actions?.upgradeWeapon(id);
+      } else {
+        this.actions?.purchaseWeapon(id);
+      }
+    });
+    repairAction.addEventListener("click", () => this.actions?.repairWeapon(id));
+    reloadAction.addEventListener("click", () => this.actions?.reloadWeapon(id));
+
+    actions.append(primaryAction, repairAction, reloadAction);
+    card.append(details, actions);
+    return { element: card, refs };
+  }
+
+  private syncShop(items: readonly ShopItem[]): void {
+    const armoryKey = items.map((item) => item.definition.id).join(",");
+    if (armoryKey !== this.renderedArmoryKey) {
+      this.renderedArmoryKey = armoryKey;
+      this.weaponCards.clear();
+      this.elements.weaponGrid.replaceChildren();
+      for (const item of items) {
+        const { element, refs } = this.createWeaponCard(item);
+        this.weaponCards.set(item.definition.id, refs);
+        this.elements.weaponGrid.append(element);
+      }
+    }
+
+    for (const item of items) {
+      const refs = this.weaponCards.get(item.definition.id);
+      if (!refs) {
+        continue;
+      }
+      const installed = item.level !== null;
+      refs.installed = installed;
+
+      setTextIfChanged(
+        refs.shortcut,
+        `Z + ${item.hotkeySlot + 1} · ${installed ? "upgrade" : "buy"}`,
+      );
+
+      refs.owned.hidden = !installed;
+      refs.integrity.hidden = !installed;
+      refs.repairAction.hidden = !installed;
+
+      const hasAmmo = installed && item.maxAmmo !== null;
+      refs.ammo.hidden = !hasAmmo;
+      refs.reloadAction.hidden = !hasAmmo;
+
+      if (installed) {
+        setTextIfChanged(refs.owned, `Installed · level ${item.level}`);
+        setTextIfChanged(
+          refs.integrity,
+          `Integrity ${Math.ceil(item.health ?? 0)}/${item.maxHealth}`,
+        );
+        if (hasAmmo) {
+          setTextIfChanged(
+            refs.ammo,
+            item.clipAmmo === null
+              ? `Cells ${item.ammo}/${item.maxAmmo}`
+              : `Magazine ${item.clipAmmo}/${item.clipSize} · reserves ${item.ammo}/${item.maxAmmo}`,
+          );
+          refs.reloadAction.disabled = !item.canReload;
+          setTextIfChanged(
+            refs.reloadAction,
+            item.reloadCost > 0 ? `Reload · ${item.reloadCost} cr` : "Ammo full",
+          );
+        }
+        refs.repairAction.disabled = !item.canRepair;
+        setTextIfChanged(
+          refs.repairAction,
+          item.repairCost > 0 ? `Repair · ${item.repairCost} cr` : "Integrity full",
+        );
+      }
+
+      refs.primaryAction.disabled = !item.canAfford;
+      setTextIfChanged(
+        refs.primaryAction,
+        item.disabledReason ?? `${installed ? "Upgrade" : "Buy"} · ${item.cost} cr`,
+      );
+    }
+  }
+}
