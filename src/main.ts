@@ -26,6 +26,8 @@ const ui = new GameUiController(
     newFlightButton: requiredElement<HTMLButtonElement>("#new-flight-button"),
     pauseButton: requiredElement<HTMLButtonElement>("#pause-button"),
     pauseLabel: requiredElement<HTMLSpanElement>("#pause-label"),
+    muteButton: requiredElement<HTMLButtonElement>("#mute-button"),
+    muteLabel: requiredElement<HTMLSpanElement>("#mute-label"),
     hangar: requiredElement<HTMLElement>("#hangar"),
     weaponGrid: requiredElement<HTMLDivElement>("#weapon-grid"),
     repairButton: requiredElement<HTMLButtonElement>("#repair-button"),

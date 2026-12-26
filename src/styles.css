@@ -72,6 +72,17 @@ footer {
   margin-bottom: 18px;
 }
 
+.masthead-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quiet-button[aria-pressed="true"] {
+  color: var(--muted);
+  border-color: rgba(149, 184, 219, 0.14);
+}
+
 h1,
 h2,
 p {

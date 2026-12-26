@@ -83,6 +83,7 @@ export class InputController {
     private readonly onQuickAction: (action: QuickAction, slot: number) => void,
     private readonly onQuickActionChange: () => void,
     private readonly onRepairShip?: () => void,
+    private readonly onToggleMute?: () => void,
   ) {
     canvas.addEventListener("pointerdown", this.handlePointerDown);
     canvas.addEventListener("pointermove", this.handlePointerMove);
@@ -314,6 +315,13 @@ export class InputController {
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     if (event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) {
+      return;
+    }
+    if (event.code === "KeyM") {
+      if (!event.repeat) {
+        this.onToggleMute?.();
+      }
+      event.preventDefault();
       return;
     }
     if (this.hotkeysEnabled) {

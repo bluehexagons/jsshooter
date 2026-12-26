@@ -188,7 +188,10 @@ describe("Game lifecycle and state integrity", () => {
 
     expect(latestSnapshot).not.toBeNull();
     expect(latestSnapshot!.highScore).toBe(420);
-    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    const highScoreReads = getItemSpy.mock.calls.filter(
+      ([key]) => key === "corvus-high-score",
+    );
+    expect(highScoreReads).toHaveLength(1);
 
     game.dispose();
   });

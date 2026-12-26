@@ -119,6 +119,8 @@ function createMockDom() {
     newFlightButton: new MockElement("button"),
     pauseButton: new MockElement("button"),
     pauseLabel: new MockElement("span"),
+    muteButton: new MockElement("button"),
+    muteLabel: new MockElement("span"),
     hangar: new MockElement("section"),
     weaponGrid: new MockElement("div"),
     repairButton: new MockElement("button"),
@@ -146,6 +148,7 @@ function makeActions(repairCost = 0): GameActions {
     repairCost,
     start: vi.fn(),
     togglePause: vi.fn(),
+    toggleMute: vi.fn(() => true),
     resume: vi.fn(),
     returnToMenu: vi.fn(),
     setQuickAction: vi.fn(),
@@ -168,6 +171,7 @@ function makeSnapshot(overrides: Partial<GameSnapshot> = {}): GameSnapshot {
     elapsed: 65,
     highScore: 3400,
     quickAction: "upgrade",
+    muted: false,
     ...overrides,
   };
 }
@@ -389,6 +393,13 @@ describe("GameUiController", () => {
 
     raw.newFlightButton.click();
     expect(actions.returnToMenu).toHaveBeenCalledTimes(1);
+
+    raw.muteButton.click();
+    expect(actions.toggleMute).toHaveBeenCalledTimes(1);
+
+    ui.updateSnapshot(makeSnapshot({ muted: true }), []);
+    expect(raw.muteButton.getAttribute("aria-pressed")).toBe("true");
+    expect(raw.muteLabel.textContent).toBe("Sound off");
 
     ui.dispose();
   });

@@ -24,10 +24,16 @@
           <p class="eyebrow">Recovered from 2010 · rebuilt for today</p>
           <h1>Corvus</h1>
         </div>
-        <button class="quiet-button" id="pause-button" type="button" disabled>
-          <span id="pause-label">Pause</span>
-          <kbd>P</kbd>
-        </button>
+        <div class="masthead-actions">
+          <button class="quiet-button" id="mute-button" type="button" aria-pressed="false">
+            <span id="mute-label">Sound on</span>
+            <kbd>M</kbd>
+          </button>
+          <button class="quiet-button" id="pause-button" type="button" disabled>
+            <span id="pause-label">Pause</span>
+            <kbd>P</kbd>
+          </button>
+        </div>
       </header>
 
       <section class="game-panel" aria-label="Corvus game">
@@ -140,7 +146,7 @@
           <div><dt><kbd>WASD</kbd> / <kbd>↑↓←→</kbd></dt><dd>Move</dd></div>
           <div><dt>Mouse</dt><dd>Aim</dd></div>
           <div><dt>Hold click / <kbd>Space</kbd></dt><dd>Fire</dd></div>
-          <div><dt><kbd>P</kbd> / <kbd>Esc</kbd></dt><dd>Pause</dd></div>
+          <div><dt><kbd>P</kbd> / <kbd>Esc</kbd> · <kbd>M</kbd></dt><dd>Pause · Mute</dd></div>
           <div><dt><kbd>R</kbd></dt><dd>Repair hull</dd></div>
           <div><dt><kbd>Z</kbd> / <kbd>X</kbd> / <kbd>C</kbd> + <kbd>1</kbd>–<kbd>5</kbd></dt><dd>Buy / manage mounts</dd></div>
         </dl>

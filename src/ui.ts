@@ -15,6 +15,8 @@ export interface GameUiElements {
   newFlightButton: HTMLButtonElement;
   pauseButton: HTMLButtonElement;
   pauseLabel: HTMLElement;
+  muteButton: HTMLButtonElement;
+  muteLabel: HTMLElement;
   hangar: HTMLElement;
   weaponGrid: HTMLElement;
   repairButton: HTMLButtonElement;
@@ -33,6 +35,7 @@ export interface GameActions {
   readonly repairCost: number;
   start(shipId: ShipId): void;
   togglePause(): void;
+  toggleMute(): boolean;
   resume(): void;
   returnToMenu(): void;
   setQuickAction(action: QuickAction): void;
@@ -71,6 +74,7 @@ interface HudCache {
   score: string;
   time: string;
   quickAction: QuickAction | null;
+  muted: boolean | null;
   repairText: string;
   repairDisabled: boolean | null;
   repairAffordable: boolean | null;
@@ -164,6 +168,7 @@ export class GameUiController {
     score: "",
     time: "",
     quickAction: null,
+    muted: null,
     repairText: "",
     repairDisabled: null,
     repairAffordable: null,
@@ -186,6 +191,7 @@ export class GameUiController {
 
     this.elements.launchButton.addEventListener("click", this.handleLaunchClick);
     this.elements.pauseButton.addEventListener("click", this.handlePauseClick);
+    this.elements.muteButton.addEventListener("click", this.handleMuteClick);
     this.elements.resumeButton.addEventListener("click", this.handleResumeClick);
     this.elements.newFlightButton.addEventListener("click", this.handleNewFlightClick);
     this.elements.repairButton.addEventListener("click", this.handleRepairShipClick);
@@ -216,6 +222,7 @@ export class GameUiController {
   public dispose(): void {
     this.elements.launchButton.removeEventListener("click", this.handleLaunchClick);
     this.elements.pauseButton.removeEventListener("click", this.handlePauseClick);
+    this.elements.muteButton.removeEventListener("click", this.handleMuteClick);
     this.elements.resumeButton.removeEventListener("click", this.handleResumeClick);
     this.elements.newFlightButton.removeEventListener("click", this.handleNewFlightClick);
     this.elements.repairButton.removeEventListener("click", this.handleRepairShipClick);
@@ -327,6 +334,11 @@ export class GameUiController {
         );
       }
     }
+    if (cache.muted !== snapshot.muted) {
+      cache.muted = snapshot.muted;
+      this.elements.muteButton.setAttribute("aria-pressed", String(snapshot.muted));
+      this.elements.muteLabel.textContent = snapshot.muted ? "Sound off" : "Sound on";
+    }
 
     const repairText =
       repairCost > 0 ? `Repair hull · ${repairCost} cr` : "Hull at full integrity";
@@ -355,6 +367,10 @@ export class GameUiController {
 
   private readonly handlePauseClick = (): void => {
     this.actions?.togglePause();
+  };
+
+  private readonly handleMuteClick = (): void => {
+    this.actions?.toggleMute();
   };
 
   private readonly handleResumeClick = (): void => {

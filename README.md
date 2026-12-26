@@ -17,7 +17,7 @@ Play it at [bluehexagons.github.io/jsshooter](https://bluehexagons.github.io/jss
 - Move with WASD or the arrow keys (overlapping opposite directions prioritize the most recent key).
 - Aim with the pointer.
 - Hold the primary mouse button or Space to fire.
-- Press P or Escape to pause.
+- Press P or Escape to pause, and M to mute or unmute synthesized sound effects.
 - Press R to repair the ship hull.
 - Use Z/X/C (or the hangar mode buttons) to select buy/upgrade, repair, or reload, then press 1–5 (or Numpad 1–5) for that armory entry. Upgrade buys weapons that are not installed yet.
 - On the ship selection screen, use arrow keys to browse frames and Enter or double-click to launch.

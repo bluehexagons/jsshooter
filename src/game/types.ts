@@ -18,6 +18,7 @@ export interface GameSnapshot {
   elapsed: number;
   highScore: number;
   quickAction: QuickAction;
+  muted: boolean;
 }
 
 export interface ShopItem {

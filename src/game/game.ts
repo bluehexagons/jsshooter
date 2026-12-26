@@ -1,3 +1,4 @@
+import { GameAudio } from "./audio";
 import {
   getShip,
   MAX_WEAPONS,
@@ -131,6 +132,7 @@ function createDebrisVertices(sides: number, size: number): readonly Point[] {
 
 export class Game {
   private readonly renderer: GameRenderer;
+  private readonly audio: GameAudio;
   private readonly input: InputController;
   private readonly resizeObserver: ResizeObserver;
   private readonly stars: Star[];
@@ -176,6 +178,7 @@ export class Game {
       throw new Error("Canvas 2D is not supported by this browser.");
     }
     this.renderer = new GameRenderer(canvas, context);
+    this.audio = new GameAudio();
     this.cachedHighScore = this.readHighScore();
     this.input = new InputController(
       canvas,
@@ -183,6 +186,7 @@ export class Game {
       (action, slot) => this.applyQuickAction(action, slot),
       () => this.emitSnapshot(),
       () => this.repairShip(),
+      () => this.toggleMute(),
     );
     this.stars = Array.from({ length: 190 }, () => ({
       x: Math.random() * WORLD_WIDTH,
@@ -233,6 +237,7 @@ export class Game {
     window.removeEventListener("blur", this.handleWindowBlur);
     this.input.dispose();
     this.renderer.dispose();
+    this.audio.dispose();
   }
 
   private readonly handleVisibilityChange = (): void => {
@@ -246,6 +251,7 @@ export class Game {
   };
 
   public start(shipId: ShipId): void {
+    this.audio.unlock();
     const ship = getShip(shipId);
     this.player = this.createPlayer(ship);
     this.projectiles.length = 0;
@@ -330,16 +336,29 @@ export class Game {
 
   public pause(): void {
     if (this.state === "playing") {
+      this.audio.playPauseToggle(true);
       this.setState("paused");
     }
   }
 
   public resume(): void {
     if (this.state === "paused") {
+      this.audio.unlock();
+      this.audio.playPauseToggle(false);
       this.lastFrameTime = performance.now();
       this.setState("playing");
       this.canvas.focus({ preventScroll: true });
     }
+  }
+
+  public toggleMute(): boolean {
+    const muted = this.audio.toggleMute();
+    this.emitSnapshot();
+    return muted;
+  }
+
+  public get muted(): boolean {
+    return this.audio.muted;
   }
 
   public purchaseWeapon(id: WeaponId): boolean {
@@ -375,6 +394,8 @@ export class Game {
     });
     this.clampPlayerToWorld(player);
     this.syncMountTransforms(player);
+    this.audio.unlock();
+    this.audio.playShopAction("purchase");
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
@@ -399,6 +420,8 @@ export class Game {
     if (mount.id === "pulse" && mount.clipAmmo !== null) {
       mount.clipAmmo += 3;
     }
+    this.audio.unlock();
+    this.audio.playShopAction("upgrade");
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
@@ -419,6 +442,8 @@ export class Game {
     }
     this.credits -= cost;
     mount.health = weaponMaxDurability(definition, mount.level);
+    this.audio.unlock();
+    this.audio.playShopAction("repair");
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
@@ -439,6 +464,8 @@ export class Game {
     }
     this.credits -= cost;
     mount.ammo = definition.ammoCapacity;
+    this.audio.unlock();
+    this.audio.playShopAction("reload");
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
@@ -459,6 +486,8 @@ export class Game {
     }
     this.credits -= cost;
     player.health = player.ship.hull;
+    this.audio.unlock();
+    this.audio.playShopAction("repair");
     this.emitSnapshot();
     return true;
   }
@@ -532,6 +561,7 @@ export class Game {
     const nextWave = Math.floor(this.elapsed / 18) + 1;
     if (nextWave !== this.wave) {
       this.wave = nextWave;
+      this.audio.playWaveAdvance(nextWave >= 5 && nextWave % 5 === 0);
       this.createBurst(new Vector(WORLD_WIDTH * 0.72, 52), "#3de3ff", 18);
       this.scheduledFormations.length = 0;
       for (const cue of formationCuesForWave(this.wave)) {
@@ -596,6 +626,7 @@ export class Game {
         }
       }
       this.createBurst(this.player.position, "#3de3ff", 22);
+      this.audio.playRespawn();
       this.pendingRespawn = false;
       this.setState("playing");
       return;
@@ -675,6 +706,7 @@ export class Game {
     if (usesFallbackCannon(player.weapons.length) && player.baseCooldown <= 0) {
       player.baseCooldown += BASE_FIRE_COOLDOWN;
       this.createPlayerProjectile(player.angle, 0, 7, 880, "#d8fbff");
+      this.audio.playWeaponShot("fallback");
     }
 
     for (const weapon of player.weapons) {
@@ -1182,6 +1214,8 @@ export class Game {
       this.createImpact(projectile.position, projectile.color, closestImpact.normal, 4);
       if (closestEnemy.health <= 0) {
         this.destroyEnemy(closestEnemyIndex, closestEnemy, projectile.velocity);
+      } else {
+        this.audio.playEnemyHit();
       }
       if (projectile.blastRadius > 0) {
         this.detonateFlak(projectile, closestEnemy.id);
@@ -1241,8 +1275,11 @@ export class Game {
       );
       if (enemy.health <= 0) {
         this.destroyEnemy(enemyIndex, enemy, projectile.velocity);
+      } else if (!laserImpact?.reflects) {
+        this.audio.playEnemyHit();
       }
       if (laserImpact?.reflects) {
+        this.audio.playLaserReflect();
         projectile.penetration = laserImpact.remainingPenetration;
         projectile.friendly = false;
         projectile.velocity = reflectVector(projectile.velocity, impact.normal);
@@ -1363,6 +1400,7 @@ export class Game {
     const damage = weaponDamage(definition, mount.level);
     const mountFacingAngle = mount.facingAngle;
     const origin = this.weaponMuzzlePosition(mount);
+    let shotFired = false;
     const fire = (
       angle: number,
       offset = 0,
@@ -1374,6 +1412,7 @@ export class Game {
       blastRadius = 0,
       life = 2.4,
     ): void => {
+      shotFired = true;
       this.createPlayerProjectile(
         angle,
         offset,
@@ -1490,6 +1529,9 @@ export class Game {
         break;
       }
     }
+    if (shotFired) {
+      this.audio.playWeaponShot(mount.id);
+    }
   }
 
   private createPlayerProjectile(
@@ -1535,6 +1577,7 @@ export class Game {
   }
 
   private detonateFlak(projectile: Projectile, primaryEnemyId: number): void {
+    this.audio.playFlakDetonate();
     this.createBurst(projectile.position, projectile.color, 18);
     const blastRadius = projectile.blastRadius;
     for (let index = this.enemies.length - 1; index >= 0; index -= 1) {
@@ -1654,6 +1697,7 @@ export class Game {
     this.enemies.splice(index, 1);
     this.score += Math.round(enemy.maxHealth);
     this.credits += enemy.reward;
+    this.audio.playEnemyDestroy(enemy.kind === "boss");
     this.explodeEnemy(enemy, impulse);
   }
 
@@ -1711,10 +1755,13 @@ export class Game {
     this.createBurst(player.position, "#3de3ff", 12);
     if (player.health <= 0) {
       this.beginPlayerDestruction(player);
+    } else {
+      this.audio.playPlayerHit();
     }
   }
 
   private beginPlayerDestruction(player: Player): void {
+    this.audio.playPlayerDestroy();
     const impulse = player.velocity.clone();
     for (const mount of player.weapons) {
       const definition = WEAPONS[mount.id];
@@ -1762,6 +1809,7 @@ export class Game {
     mount.hitFlash = 1;
     this.createBurst(position, definition.color, 5);
     if (mount.health <= 0) {
+      this.audio.playMountDestroy();
       const index = player.weapons.indexOf(mount);
       if (index >= 0) {
         player.weapons.splice(index, 1);
@@ -1779,6 +1827,8 @@ export class Game {
         1.7,
       );
       this.createBurst(position, "#f7fbff", 18);
+    } else {
+      this.audio.playMountHit();
     }
   }
 
@@ -2016,6 +2066,7 @@ export class Game {
       elapsed: this.elapsed,
       highScore: this.highScore,
       quickAction: this.input.quickAction,
+      muted: this.audio.muted,
     };
   }
 

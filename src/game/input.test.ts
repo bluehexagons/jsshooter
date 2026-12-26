@@ -374,13 +374,19 @@ describe("InputController", () => {
   it("supports KeyR hull repair, Numpad1-5 armory slots, and ignores editable targets", () => {
     const onQuickAction = vi.fn();
     const onRepairShip = vi.fn();
+    const onToggleMute = vi.fn();
     const input = new InputController(
       mockCanvas as unknown as HTMLCanvasElement,
       vi.fn(),
       onQuickAction,
       vi.fn(),
       onRepairShip,
+      onToggleMute,
     );
+    // KeyM works even before gameplay hotkeys are enabled (e.g. on the menu).
+    mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyM" }));
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+
     input.setHotkeysEnabled(true);
 
     mockWindow.dispatch("keydown", createKeyEvent({ code: "KeyR" }));
