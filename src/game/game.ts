@@ -126,6 +126,7 @@ interface Player {
   baseCooldown: number;
   weapons: WeaponMount[];
   ship: ShipDefinition;
+  tailX: number;
 }
 
 interface WeaponMount {
@@ -228,6 +229,7 @@ const DESTRUCTION_DURATION = 1.75;
 export class Game {
   private readonly context: CanvasRenderingContext2D;
   private readonly input: InputController;
+  private readonly resizeObserver: ResizeObserver;
   private readonly stars: Star[];
   private readonly nebulas: readonly Nebula[];
   private readonly backdropDebris: BackdropDebris[];
@@ -240,6 +242,7 @@ export class Game {
   private state: GameState = "menu";
   private credits = 0;
   private score = 0;
+  private cachedHighScore = 0;
   private elapsed = 0;
   private wave = 1;
   private spawnCooldown = 0;
@@ -252,6 +255,8 @@ export class Game {
   private engineParticleCooldown = 0;
   private destructionCountdown = 0;
   private pendingRespawn = false;
+  private rafId: number | null = null;
+  private disposed = false;
 
   public constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -262,6 +267,7 @@ export class Game {
       throw new Error("Canvas 2D is not supported by this browser.");
     }
     this.context = context;
+    this.cachedHighScore = this.readHighScore();
     this.input = new InputController(
       canvas,
       () => this.togglePause(),
@@ -290,19 +296,38 @@ export class Game {
       sides: 5 + Math.floor(Math.random() * 4),
     }));
 
-    new ResizeObserver(this.resizeCanvas).observe(canvas);
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden && this.state === "playing") {
-        this.pause();
-      }
-    });
-    window.addEventListener("blur", () => this.pause());
+    this.resizeObserver = new ResizeObserver(this.resizeCanvas);
+    this.resizeObserver.observe(canvas);
+    document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    window.addEventListener("blur", this.handleWindowBlur);
 
     this.resizeCanvas();
     this.render(performance.now() / 1000);
-    requestAnimationFrame(this.tick);
+    this.syncAnimationLoop();
     this.emitState();
   }
+
+  public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.stopAnimationLoop();
+    this.resizeObserver.disconnect();
+    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    window.removeEventListener("blur", this.handleWindowBlur);
+    this.input.dispose();
+  }
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.hidden && this.state === "playing") {
+      this.pause();
+    }
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.pause();
+  };
 
   public start(shipId: ShipId): void {
     const ship = getShip(shipId);
@@ -336,6 +361,12 @@ export class Game {
   }
 
   private createPlayer(ship: ShipDefinition): Player {
+    let tailX = Number.POSITIVE_INFINITY;
+    for (const point of ship.shape) {
+      if (point.x < tailX) {
+        tailX = point.x;
+      }
+    }
     return {
       position: new Vector(115, this.worldHeight / 2),
       velocity: new Vector(),
@@ -345,6 +376,7 @@ export class Game {
       baseCooldown: 0,
       weapons: [],
       ship,
+      tailX: Number.isFinite(tailX) ? tailX : -10,
     };
   }
 
@@ -354,10 +386,15 @@ export class Game {
     this.enemies.length = 0;
     this.particles.length = 0;
     this.wireFragments.length = 0;
+    this.scheduledFormations.length = 0;
     this.credits = 0;
     this.score = 0;
     this.elapsed = 0;
     this.wave = 1;
+    this.spawnCooldown = 0;
+    this.lastBossWave = 0;
+    this.engineParticleCooldown = 0;
+    this.screenFlash = 0;
     this.destructionCountdown = 0;
     this.pendingRespawn = false;
     this.setState("menu");
@@ -414,6 +451,7 @@ export class Game {
       contactCooldown: 0,
       hitFlash: 0,
     });
+    this.clampPlayerToWorld(player);
     this.render(performance.now() / 1000);
     this.emitSnapshot();
     return true;
@@ -502,8 +540,37 @@ export class Game {
     return Math.ceil((this.player.ship.hull - this.player.health) * REPAIR_RATE);
   }
 
+  private get shouldAnimate(): boolean {
+    return (
+      !this.disposed &&
+      (this.state === "menu" || this.state === "playing" || this.state === "destroyed")
+    );
+  }
+
+  private syncAnimationLoop(): void {
+    if (this.shouldAnimate) {
+      if (this.rafId === null) {
+        this.lastFrameTime = performance.now();
+        this.rafId = requestAnimationFrame(this.tick);
+      }
+    } else {
+      this.stopAnimationLoop();
+    }
+  }
+
+  private stopAnimationLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
   private readonly tick = (timestamp: number): void => {
-    const delta = Math.min((timestamp - this.lastFrameTime) / 1000, 0.04);
+    this.rafId = null;
+    if (!this.shouldAnimate) {
+      return;
+    }
+    const delta = Math.min(Math.max(0, (timestamp - this.lastFrameTime) / 1000), 0.04);
     this.lastFrameTime = timestamp;
 
     if (this.state === "playing") {
@@ -513,12 +580,16 @@ export class Game {
     }
     this.render(timestamp / 1000);
 
-    this.uiCooldown -= delta;
-    if (this.uiCooldown <= 0) {
-      this.uiCooldown = 0.12;
-      this.emitSnapshot();
+    if (this.state === "playing" || this.state === "destroyed") {
+      this.uiCooldown -= delta;
+      if (this.uiCooldown <= 0) {
+        this.uiCooldown = 0.12;
+        this.emitSnapshot();
+      }
     }
-    requestAnimationFrame(this.tick);
+    if (this.shouldAnimate && this.rafId === null) {
+      this.rafId = requestAnimationFrame(this.tick);
+    }
   };
 
   private update(delta: number): void {
@@ -547,7 +618,13 @@ export class Game {
     this.updatePlayer(player, delta);
     this.updateSpawning(delta);
     this.updateEnemies(player, delta);
+    if (this.state !== "playing") {
+      return;
+    }
     this.updateProjectiles(player, delta);
+    if (this.state !== "playing") {
+      return;
+    }
     this.updateParticles(delta);
     this.updateWireFragments(delta);
     this.screenFlash = Math.max(0, this.screenFlash - delta * 2.4);
@@ -679,9 +756,8 @@ export class Game {
     const interval = 0.075 - thrust * 0.035;
     while (this.engineParticleCooldown <= 0) {
       this.engineParticleCooldown += interval;
-      const tail = Math.min(...player.ship.shape.map((point) => point.x));
       const position = this.playerOffsetPosition(player, {
-        x: tail - 4,
+        x: player.tailX - 4,
         y: (Math.random() - 0.5) * 5,
       });
       const exhaustSpeed = 55 + thrust * 125 + Math.random() * 35;
@@ -906,6 +982,11 @@ export class Game {
         enemy.velocity.x += 180;
         if (enemy.health <= 0) {
           this.destroyEnemy(index, enemy);
+        }
+        if (this.state !== "playing") {
+          break;
+        }
+        if (enemy.health <= 0) {
           continue;
         }
       }
@@ -1107,6 +1188,9 @@ export class Game {
 
       if (removeProjectile) {
         this.projectiles.splice(projectileIndex, 1);
+      }
+      if (this.state !== "playing") {
+        break;
       }
     }
   }
@@ -1797,7 +1881,7 @@ export class Game {
       this.renderEnemy(enemy);
     }
     if (this.player && (this.state === "playing" || this.state === "paused")) {
-      this.renderPlayer(this.player, time);
+      this.renderPlayer(this.player);
     }
     this.renderWireFragments();
     this.renderParticles(["spark", "ring"]);
@@ -2019,9 +2103,10 @@ export class Game {
     context.shadowBlur = 0;
   }
 
-  private renderPlayer(player: Player, time: number): void {
+  private renderPlayer(player: Player): void {
     const context = this.context;
-    const blinking = player.invulnerable > 0 && Math.floor(time * 14) % 2 === 0;
+    const animationTime = this.elapsed;
+    const blinking = player.invulnerable > 0 && Math.floor(animationTime * 14) % 2 === 0;
     context.save();
     context.translate(player.position.x, player.position.y);
     context.rotate(player.angle);
@@ -2036,17 +2121,17 @@ export class Game {
     context.stroke();
     this.traceSegments(player.ship.details);
 
-    const tail = Math.min(...player.ship.shape.map((point) => point.x));
+    const flameFlicker = 0.5 + 0.5 * Math.sin(animationTime * 48 + player.position.x * 0.13);
     context.beginPath();
-    context.moveTo(tail, -4);
-    context.lineTo(tail - 10 - Math.random() * 8, 0);
-    context.lineTo(tail, 4);
+    context.moveTo(player.tailX, -4);
+    context.lineTo(player.tailX - 10 - flameFlicker * 8, 0);
+    context.lineTo(player.tailX, 4);
     context.strokeStyle = "#70f0b1";
     context.stroke();
     context.restore();
 
     for (const mount of player.weapons) {
-      this.renderWeaponMount(player, mount, time);
+      this.renderWeaponMount(player, mount, animationTime);
     }
 
     context.strokeStyle = "rgba(61, 227, 255, 0.2)";
@@ -2450,6 +2535,8 @@ export class Game {
   private setState(state: GameState): void {
     this.state = state;
     this.input.setEnabled(state === "playing");
+    this.input.setHotkeysEnabled(this.canManageLoadout);
+    this.syncAnimationLoop();
     this.render(performance.now() / 1000);
     this.emitState();
   }
@@ -2469,6 +2556,10 @@ export class Game {
   }
 
   private get highScore(): number {
+    return this.cachedHighScore;
+  }
+
+  private readHighScore(): number {
     try {
       return Number.parseInt(localStorage.getItem(HIGH_SCORE_KEY) ?? "0", 10) || 0;
     } catch {
@@ -2477,9 +2568,10 @@ export class Game {
   }
 
   private saveHighScore(): void {
-    if (this.score <= this.highScore) {
+    if (this.score <= this.cachedHighScore) {
       return;
     }
+    this.cachedHighScore = this.score;
     try {
       localStorage.setItem(HIGH_SCORE_KEY, String(this.score));
     } catch {
@@ -2492,6 +2584,7 @@ export class Game {
     if (bounds.width <= 0 || bounds.height <= 0) {
       return;
     }
+    let resized = false;
     const nextWorldHeight = clamp(
       (WORLD_WIDTH * bounds.height) / bounds.width,
       WORLD_HEIGHT,
@@ -2508,8 +2601,10 @@ export class Game {
       for (const fragment of this.wireFragments) fragment.position.y *= ratio;
       for (const star of this.stars) star.y *= ratio;
       for (const debris of this.backdropDebris) debris.y *= ratio;
+      for (const formation of this.scheduledFormations) formation.preferredTop *= ratio;
       this.worldHeight = nextWorldHeight;
       this.input.setWorldHeight(nextWorldHeight);
+      resized = true;
     }
     const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(bounds.width * pixelRatio));
@@ -2517,6 +2612,10 @@ export class Game {
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
+      resized = true;
+    }
+    if (resized && !this.shouldAnimate) {
+      this.render(performance.now() / 1000);
     }
   };
 }

@@ -21,12 +21,19 @@ const MOVEMENT_KEYS = new Set([
   "KeyD",
 ]);
 
+const ACTION_BY_KEY: Readonly<Partial<Record<string, QuickAction>>> = {
+  KeyZ: "upgrade",
+  KeyX: "repair",
+  KeyC: "reload",
+};
+
 export class InputController {
   private readonly keys = new Set<string>();
   private readonly pointers = new Map<number, ActivePointer>();
   private mouseFiring = false;
   private keyboardFiring = false;
   private enabled = false;
+  private hotkeysEnabled = false;
   private worldHeight = WORLD_HEIGHT;
   public quickAction: QuickAction = "upgrade";
 
@@ -42,10 +49,22 @@ export class InputController {
     canvas.addEventListener("pointermove", this.handlePointerMove);
     canvas.addEventListener("pointerup", this.handlePointerEnd);
     canvas.addEventListener("pointercancel", this.handlePointerEnd);
-    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+    canvas.addEventListener("contextmenu", this.handleContextMenu);
     window.addEventListener("keydown", this.handleKeyDown, { passive: false });
     window.addEventListener("keyup", this.handleKeyUp, { passive: false });
     window.addEventListener("blur", this.reset);
+  }
+
+  public dispose(): void {
+    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
+    this.canvas.removeEventListener("pointermove", this.handlePointerMove);
+    this.canvas.removeEventListener("pointerup", this.handlePointerEnd);
+    this.canvas.removeEventListener("pointercancel", this.handlePointerEnd);
+    this.canvas.removeEventListener("contextmenu", this.handleContextMenu);
+    window.removeEventListener("keydown", this.handleKeyDown);
+    window.removeEventListener("keyup", this.handleKeyUp);
+    window.removeEventListener("blur", this.reset);
+    this.reset();
   }
 
   public setEnabled(enabled: boolean): void {
@@ -55,8 +74,20 @@ export class InputController {
     }
   }
 
+  public setHotkeysEnabled(enabled: boolean): void {
+    this.hotkeysEnabled = enabled;
+  }
+
   public setWorldHeight(height: number): void {
-    this.aim.y *= height / this.worldHeight;
+    if (height <= 0 || this.worldHeight <= 0) {
+      return;
+    }
+    const ratio = height / this.worldHeight;
+    this.aim.y *= ratio;
+    for (const pointer of this.pointers.values()) {
+      pointer.origin.y *= ratio;
+      pointer.position.y *= ratio;
+    }
     this.worldHeight = height;
   }
 
@@ -87,7 +118,11 @@ export class InputController {
     }
     event.preventDefault();
     this.canvas.focus({ preventScroll: true });
-    this.canvas.setPointerCapture(event.pointerId);
+    try {
+      this.canvas.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic or already-ended pointers may reject pointer capture.
+    }
     const position = this.toWorldPosition(event);
 
     if (event.pointerType === "mouse" || event.pointerType === "pen") {
@@ -136,30 +171,41 @@ export class InputController {
     this.pointers.delete(event.pointerId);
   };
 
+  private readonly handleContextMenu = (event: MouseEvent): void => {
+    event.preventDefault();
+  };
+
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
-    if (event.code === "KeyP" || event.code === "Escape") {
-      if (!event.repeat) {
-        this.onPauseRequest();
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (this.hotkeysEnabled) {
+      if (event.code === "KeyP" || event.code === "Escape") {
+        if (!event.repeat) {
+          this.onPauseRequest();
+        }
+        event.preventDefault();
+        return;
       }
-      event.preventDefault();
-      return;
-    }
-    const actionByKey: Partial<Record<string, QuickAction>> = {
-      KeyZ: "upgrade",
-      KeyX: "repair",
-      KeyC: "reload",
-    };
-    const nextAction = actionByKey[event.code];
-    if (nextAction) {
-      this.quickAction = nextAction;
-      this.onQuickActionChange();
-      event.preventDefault();
-      return;
-    }
-    if (/^Digit[1-5]$/.test(event.code) && !event.repeat) {
-      this.onQuickAction(this.quickAction, Number(event.code.at(-1)) - 1);
-      event.preventDefault();
-      return;
+      const nextAction = ACTION_BY_KEY[event.code];
+      if (nextAction) {
+        if (this.quickAction !== nextAction) {
+          this.quickAction = nextAction;
+          this.onQuickActionChange();
+        }
+        event.preventDefault();
+        return;
+      }
+      if (event.code.length === 6 && event.code.startsWith("Digit")) {
+        const slot = event.code.charCodeAt(5) - 49;
+        if (slot >= 0 && slot <= 4) {
+          if (!event.repeat) {
+            this.onQuickAction(this.quickAction, slot);
+          }
+          event.preventDefault();
+          return;
+        }
+      }
     }
     if (!this.enabled) {
       return;
@@ -191,6 +237,9 @@ export class InputController {
 
   private toWorldPosition(event: PointerEvent): Vector {
     const bounds = this.canvas.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) {
+      return this.aim.clone();
+    }
     return new Vector(
       ((event.clientX - bounds.left) / bounds.width) * WORLD_WIDTH,
       ((event.clientY - bounds.top) / bounds.height) * this.worldHeight,

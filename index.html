@@ -19,13 +19,13 @@
           <h1>Corvus</h1>
         </div>
         <button class="quiet-button" id="pause-button" type="button" disabled>
-          Pause
+          <span id="pause-label">Pause</span>
           <kbd>P</kbd>
         </button>
       </header>
 
       <section class="game-panel" aria-label="Corvus game">
-        <div class="hud" aria-live="polite">
+        <div class="hud">
           <div class="health-readout">
             <span class="hud-label">Hull</span>
             <div class="health-track" aria-hidden="true">
@@ -87,7 +87,7 @@
             <h2 id="hangar-title">Hangar uplink</h2>
             <p class="quick-help">
               Mounted weapons intercept impacts and are lost at zero integrity.<br />
-              Quick action: <strong id="quick-action-value">upgrade</strong> · select with
+              Quick action: <strong id="quick-action-value" aria-live="polite">upgrade</strong> · select with
               <kbd>Z</kbd>/<kbd>X</kbd>/<kbd>C</kbd>, then use an armory key
               <kbd>1</kbd>–<kbd>5</kbd>. Upgrade buys empty entries.
             </p>
